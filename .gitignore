@@ -1,0 +1,31 @@
+# Local dev build tools & archives (not distributed)
+tools/
+build/
+dist/
+archive/
+
+# Portable runtime, downloaded weights & compiled binaries (installed via scripts/install.ps1)
+pack/runtime/
+pack/pack/
+pack/weights/*.pt
+pack/bin/*.dll
+pack/bin/*.pdb
+pack/bin/*.exp
+pack/bin/*.lib
+
+# Third-party upstream repo & large example datasets
+third_party/
+nedo-examples/
+scenes/examples/
+scenes/_archive/
+scenes/nedo_example_*.ma
+scenes/.dcc-mcp/
+
+# Python / IDE / OS / temp artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tmp
+*.log
+*.stl
+.vscode/

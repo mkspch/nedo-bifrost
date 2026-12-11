@@ -1,0 +1,25 @@
+{
+    "AminoConfigurations": [
+        {
+            "vendorName": "Community",
+            "libraryName": "NeDO",
+            "libraryVersion": "1.0.0",
+            "sharedLibs": [
+                {
+                    "path": "./bin",
+                    "files": [
+                        "nedo_amino_ops"
+                    ]
+                }
+            ],
+            "jsonLibs": [
+                {
+                    "path": "./json/NeDO_Internal"
+                },
+                {
+                    "path": "./json/NeDO"
+                }
+            ]
+        }
+    ]
+}

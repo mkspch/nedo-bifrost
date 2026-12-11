@@ -1,0 +1,527 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "compounds": [
+        {
+            "name": "Simulation::NeDO::make_nedo_cloth",
+            "metadata": [
+                {
+                    "metaName": "type",
+                    "metaType": "string",
+                    "metaValue": "BifrostGraph,Simulation::NeDO,make_nedo_cloth"
+                },
+                {
+                    "metaName": "documentation",
+                    "metaType": "string",
+                    "metaValue": "../../docs/Simulation_NeDO_make_nedo_cloth.md"
+                },
+                {
+                    "metaName": "UILayout",
+                    "metaType": "string",
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stretch_stiffness\"\n                    },\n                    {\n                        \"port\": \"area_stiffness\"\n                    },\n                    {\n                        \"port\": \"bend_stiffness\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Tearing\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_tearing\"\n                    },\n                    {\n                        \"port\": \"tear_stretch\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stretch_weights\"\n                    },\n                    {\n                        \"port\": \"bend_weights\"\n                    },\n                    {\n                        \"port\": \"tear_weights\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    }\n                ],\n                \"unique_id\": 5\n            }\n        ]\n    }\n}\n"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "geometry",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "isDefaultFanIn": "true",
+                    "metadata": [
+                        {
+                            "metaName": "quick_create",
+                            "metaType": "string",
+                            "metaValue": "Simulation::Common::vary_source_property"
+                        }
+                    ]
+                },
+                {
+                    "portName": "enable",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "start_frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1f"
+                },
+                {
+                    "portName": "initial_velocity",
+                    "portDirection": "input",
+                    "portType": "Math::float3",
+                    "portDefault": {
+                        "x": "0f",
+                        "y": "0f",
+                        "z": "0f"
+                    }
+                },
+                {
+                    "portName": "mass_density",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.2f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "2.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "stretch_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "10.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "200.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "area_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "20.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "200.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "bend_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.001f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        }
+                    ]
+                },
+                {
+                    "portName": "friction",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.6f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "enable_tearing",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
+                },
+                {
+                    "portName": "tear_stretch",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1.35f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "1.05"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "3.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "mass_weights",
+                    "portDirection": "input",
+                    "portType": "array<float>",
+                    "portDefault": []
+                },
+                {
+                    "portName": "stretch_weights",
+                    "portDirection": "input",
+                    "portType": "array<float>",
+                    "portDefault": []
+                },
+                {
+                    "portName": "bend_weights",
+                    "portDirection": "input",
+                    "portType": "array<float>",
+                    "portDefault": []
+                },
+                {
+                    "portName": "tear_weights",
+                    "portDirection": "input",
+                    "portType": "array<float>",
+                    "portDefault": []
+                },
+                {
+                    "portName": "rest_positions",
+                    "portDirection": "input",
+                    "portType": "array<Math::float3>",
+                    "portDefault": []
+                },
+                {
+                    "portName": "cloth_source",
+                    "portDirection": "output",
+                    "portType": "array<Object>"
+                }
+            ],
+            "compoundNodes": [
+                {
+                    "nodeName": "sp_0",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_1",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_2",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_3",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_4",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_5",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_6",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_7",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_8",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_9",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_10",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_11",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_12",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_13",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_14",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_15",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_16",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "pack_arr",
+                    "nodeType": "Core::Array::build_array",
+                    "multiInPortNames": [
+                        "val0"
+                    ]
+                }
+            ],
+            "connections": [
+                {
+                    "source": "sp_0.out_object",
+                    "target": "sp_1.object"
+                },
+                {
+                    "source": ".geometry",
+                    "target": "sp_1.value"
+                },
+                {
+                    "source": "sp_1.out_object",
+                    "target": "sp_2.object"
+                },
+                {
+                    "source": ".enable",
+                    "target": "sp_2.value"
+                },
+                {
+                    "source": "sp_2.out_object",
+                    "target": "sp_3.object"
+                },
+                {
+                    "source": ".start_frame",
+                    "target": "sp_3.value"
+                },
+                {
+                    "source": "sp_3.out_object",
+                    "target": "sp_4.object"
+                },
+                {
+                    "source": ".initial_velocity",
+                    "target": "sp_4.value"
+                },
+                {
+                    "source": "sp_4.out_object",
+                    "target": "sp_5.object"
+                },
+                {
+                    "source": ".mass_density",
+                    "target": "sp_5.value"
+                },
+                {
+                    "source": "sp_5.out_object",
+                    "target": "sp_6.object"
+                },
+                {
+                    "source": ".stretch_stiffness",
+                    "target": "sp_6.value"
+                },
+                {
+                    "source": "sp_6.out_object",
+                    "target": "sp_7.object"
+                },
+                {
+                    "source": ".area_stiffness",
+                    "target": "sp_7.value"
+                },
+                {
+                    "source": "sp_7.out_object",
+                    "target": "sp_8.object"
+                },
+                {
+                    "source": ".bend_stiffness",
+                    "target": "sp_8.value"
+                },
+                {
+                    "source": "sp_8.out_object",
+                    "target": "sp_9.object"
+                },
+                {
+                    "source": ".friction",
+                    "target": "sp_9.value"
+                },
+                {
+                    "source": "sp_9.out_object",
+                    "target": "sp_10.object"
+                },
+                {
+                    "source": ".enable_tearing",
+                    "target": "sp_10.value"
+                },
+                {
+                    "source": "sp_10.out_object",
+                    "target": "sp_11.object"
+                },
+                {
+                    "source": ".tear_stretch",
+                    "target": "sp_11.value"
+                },
+                {
+                    "source": "sp_11.out_object",
+                    "target": "sp_12.object"
+                },
+                {
+                    "source": ".mass_weights",
+                    "target": "sp_12.value"
+                },
+                {
+                    "source": "sp_12.out_object",
+                    "target": "sp_13.object"
+                },
+                {
+                    "source": ".stretch_weights",
+                    "target": "sp_13.value"
+                },
+                {
+                    "source": "sp_13.out_object",
+                    "target": "sp_14.object"
+                },
+                {
+                    "source": ".bend_weights",
+                    "target": "sp_14.value"
+                },
+                {
+                    "source": "sp_14.out_object",
+                    "target": "sp_15.object"
+                },
+                {
+                    "source": ".tear_weights",
+                    "target": "sp_15.value"
+                },
+                {
+                    "source": "sp_15.out_object",
+                    "target": "sp_16.object"
+                },
+                {
+                    "source": ".rest_positions",
+                    "target": "sp_16.value"
+                },
+                {
+                    "source": "sp_16.out_object",
+                    "target": "pack_arr.first.val0"
+                },
+                {
+                    "source": "pack_arr.array",
+                    "target": ".cloth_source"
+                }
+            ],
+            "values": [
+                {
+                    "valueName": "sp_0.key",
+                    "valueType": "string",
+                    "value": "nedo_source_type"
+                },
+                {
+                    "valueName": "sp_0.value",
+                    "valueType": "string",
+                    "value": "cloth"
+                },
+                {
+                    "valueName": "sp_1.key",
+                    "valueType": "string",
+                    "value": "geometry"
+                },
+                {
+                    "valueName": "sp_2.key",
+                    "valueType": "string",
+                    "value": "enable"
+                },
+                {
+                    "valueName": "sp_3.key",
+                    "valueType": "string",
+                    "value": "start_frame"
+                },
+                {
+                    "valueName": "sp_4.key",
+                    "valueType": "string",
+                    "value": "initial_velocity"
+                },
+                {
+                    "valueName": "sp_5.key",
+                    "valueType": "string",
+                    "value": "mass_density"
+                },
+                {
+                    "valueName": "sp_6.key",
+                    "valueType": "string",
+                    "value": "stretch_stiffness"
+                },
+                {
+                    "valueName": "sp_7.key",
+                    "valueType": "string",
+                    "value": "area_stiffness"
+                },
+                {
+                    "valueName": "sp_8.key",
+                    "valueType": "string",
+                    "value": "bend_stiffness"
+                },
+                {
+                    "valueName": "sp_9.key",
+                    "valueType": "string",
+                    "value": "friction"
+                },
+                {
+                    "valueName": "sp_10.key",
+                    "valueType": "string",
+                    "value": "enable_tearing"
+                },
+                {
+                    "valueName": "sp_11.key",
+                    "valueType": "string",
+                    "value": "tear_stretch"
+                },
+                {
+                    "valueName": "sp_12.key",
+                    "valueType": "string",
+                    "value": "mass_weights"
+                },
+                {
+                    "valueName": "sp_13.key",
+                    "valueType": "string",
+                    "value": "stretch_weights"
+                },
+                {
+                    "valueName": "sp_14.key",
+                    "valueType": "string",
+                    "value": "bend_weights"
+                },
+                {
+                    "valueName": "sp_15.key",
+                    "valueType": "string",
+                    "value": "tear_weights"
+                },
+                {
+                    "valueName": "sp_16.key",
+                    "valueType": "string",
+                    "value": "rest_positions"
+                }
+            ]
+        }
+    ]
+}

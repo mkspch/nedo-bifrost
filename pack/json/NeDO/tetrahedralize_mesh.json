@@ -1,0 +1,218 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "compounds": [
+        {
+            "name": "Simulation::NeDO::tetrahedralize_mesh",
+            "metadata": [
+                {
+                    "metaName": "type",
+                    "metaType": "string",
+                    "metaValue": "BifrostGraph,Simulation::NeDO,tetrahedralize_mesh"
+                },
+                {
+                    "metaName": "documentation",
+                    "metaType": "string",
+                    "metaValue": "../../docs/Simulation_NeDO_tetrahedralize_mesh.md"
+                },
+                {
+                    "metaName": "UILayout",
+                    "metaType": "string",
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"mesh\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"mode\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Resolution\",\n                \"items\": [\n                    {\n                        \"port\": \"tet_size_ratio\"\n                    },\n                    {\n                        \"port\": \"voxel_size\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"optimize_quality\"\n                    },\n                    {\n                        \"port\": \"surface_tolerance\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "mesh",
+                    "portDirection": "input",
+                    "portType": "Object",
+                    "portDefault": {}
+                },
+                {
+                    "portName": "mode",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "fTetWild",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={fTetWild;VoxelCage}"
+                        }
+                    ]
+                },
+                {
+                    "portName": "tet_size_ratio",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.05f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "0.25"
+                        }
+                    ]
+                },
+                {
+                    "portName": "voxel_size",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "20"
+                        }
+                    ]
+                },
+                {
+                    "portName": "optimize_quality",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "surface_tolerance",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.001f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0001"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "0.02"
+                        }
+                    ]
+                },
+                {
+                    "portName": "out_mesh",
+                    "portDirection": "output",
+                    "portType": "Object"
+                },
+                {
+                    "portName": "tet_indices",
+                    "portDirection": "output",
+                    "portType": "array<int>"
+                }
+            ],
+            "compoundNodes": [
+                {
+                    "nodeName": "is_voxel",
+                    "nodeType": "Core::Logic::equal"
+                },
+                {
+                    "nodeName": "tet_op",
+                    "nodeType": "Simulation::NeDO::Internal::nedo_tetrahedralize_mesh"
+                },
+                {
+                    "nodeName": "build_mesh",
+                    "nodeType": "Geometry::Mesh::construct_mesh"
+                },
+                {
+                    "nodeName": "embed_tets",
+                    "nodeType": "Core::Object::set_property"
+                }
+            ],
+            "connections": [
+                {
+                    "source": ".mesh",
+                    "target": "tet_op.mesh"
+                },
+                {
+                    "source": ".mode",
+                    "target": "is_voxel.first"
+                },
+                {
+                    "source": "is_voxel.output",
+                    "target": "tet_op.use_voxel_cage"
+                },
+                {
+                    "source": ".tet_size_ratio",
+                    "target": "tet_op.edge_length_factor"
+                },
+                {
+                    "source": ".surface_tolerance",
+                    "target": "tet_op.envelope_epsilon"
+                },
+                {
+                    "source": ".optimize_quality",
+                    "target": "tet_op.optimize"
+                },
+                {
+                    "source": ".voxel_size",
+                    "target": "tet_op.voxel_size"
+                },
+                {
+                    "source": "tet_op.point_position",
+                    "target": "build_mesh.point_position"
+                },
+                {
+                    "source": "tet_op.face_offset",
+                    "target": "build_mesh.face_offset"
+                },
+                {
+                    "source": "tet_op.face_vertex",
+                    "target": "build_mesh.face_vertex"
+                },
+                {
+                    "source": "build_mesh.mesh",
+                    "target": "embed_tets.object"
+                },
+                {
+                    "source": "tet_op.tet_indices",
+                    "target": "embed_tets.value"
+                },
+                {
+                    "source": "embed_tets.out_object",
+                    "target": ".out_mesh"
+                },
+                {
+                    "source": "tet_op.tet_indices",
+                    "target": ".tet_indices"
+                }
+            ],
+            "values": [
+                {
+                    "valueName": "is_voxel.second",
+                    "valueType": "string",
+                    "value": "VoxelCage"
+                },
+                {
+                    "valueName": "embed_tets.key",
+                    "valueType": "string",
+                    "value": "tet_indices"
+                }
+            ]
+        }
+    ]
+}

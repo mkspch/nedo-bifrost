@@ -1,0 +1,260 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "compounds": [
+        {
+            "name": "Simulation::NeDO::make_nedo_collider",
+            "metadata": [
+                {
+                    "metaName": "type",
+                    "metaType": "string",
+                    "metaValue": "BifrostGraph,Simulation::NeDO,make_nedo_collider"
+                },
+                {
+                    "metaName": "documentation",
+                    "metaType": "string",
+                    "metaValue": "../../docs/Simulation_NeDO_make_nedo_collider.md"
+                },
+                {
+                    "metaName": "UILayout",
+                    "metaType": "string",
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Timing\",\n                \"items\": [\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"use_end_frame\"\n                    },\n                    {\n                        \"port\": \"end_frame\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Collision\",\n                \"items\": [\n                    {\n                        \"port\": \"offset\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "geometry",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "isDefaultFanIn": "true"
+                },
+                {
+                    "portName": "enable",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "start_frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1f"
+                },
+                {
+                    "portName": "initial_velocity",
+                    "portDirection": "input",
+                    "portType": "Math::float3",
+                    "portDefault": {
+                        "x": "0f",
+                        "y": "0f",
+                        "z": "0f"
+                    }
+                },
+                {
+                    "portName": "use_end_frame",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
+                },
+                {
+                    "portName": "end_frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1000f"
+                },
+                {
+                    "portName": "offset",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "5.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "friction",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.6f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "collider",
+                    "portDirection": "output",
+                    "portType": "Object"
+                }
+            ],
+            "compoundNodes": [
+                {
+                    "nodeName": "sp_0",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_1",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_2",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_3",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_4",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_5",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_6",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_7",
+                    "nodeType": "Core::Object::set_property"
+                }
+            ],
+            "connections": [
+                {
+                    "source": "sp_0.out_object",
+                    "target": "sp_1.object"
+                },
+                {
+                    "source": ".geometry",
+                    "target": "sp_1.value"
+                },
+                {
+                    "source": "sp_1.out_object",
+                    "target": "sp_2.object"
+                },
+                {
+                    "source": ".enable",
+                    "target": "sp_2.value"
+                },
+                {
+                    "source": "sp_2.out_object",
+                    "target": "sp_3.object"
+                },
+                {
+                    "source": ".start_frame",
+                    "target": "sp_3.value"
+                },
+                {
+                    "source": "sp_3.out_object",
+                    "target": "sp_4.object"
+                },
+                {
+                    "source": ".use_end_frame",
+                    "target": "sp_4.value"
+                },
+                {
+                    "source": "sp_4.out_object",
+                    "target": "sp_5.object"
+                },
+                {
+                    "source": ".end_frame",
+                    "target": "sp_5.value"
+                },
+                {
+                    "source": "sp_5.out_object",
+                    "target": "sp_6.object"
+                },
+                {
+                    "source": ".offset",
+                    "target": "sp_6.value"
+                },
+                {
+                    "source": "sp_6.out_object",
+                    "target": "sp_7.object"
+                },
+                {
+                    "source": ".friction",
+                    "target": "sp_7.value"
+                },
+                {
+                    "source": "sp_7.out_object",
+                    "target": ".collider"
+                }
+            ],
+            "values": [
+                {
+                    "valueName": "sp_0.key",
+                    "valueType": "string",
+                    "value": "nedo_collider_type"
+                },
+                {
+                    "valueName": "sp_0.value",
+                    "valueType": "string",
+                    "value": "mesh"
+                },
+                {
+                    "valueName": "sp_1.key",
+                    "valueType": "string",
+                    "value": "geometry"
+                },
+                {
+                    "valueName": "sp_2.key",
+                    "valueType": "string",
+                    "value": "enable"
+                },
+                {
+                    "valueName": "sp_3.key",
+                    "valueType": "string",
+                    "value": "start_frame"
+                },
+                {
+                    "valueName": "sp_4.key",
+                    "valueType": "string",
+                    "value": "use_end_frame"
+                },
+                {
+                    "valueName": "sp_5.key",
+                    "valueType": "string",
+                    "value": "end_frame"
+                },
+                {
+                    "valueName": "sp_6.key",
+                    "valueType": "string",
+                    "value": "offset"
+                },
+                {
+                    "valueName": "sp_7.key",
+                    "valueType": "string",
+                    "value": "friction"
+                }
+            ]
+        }
+    ]
+}

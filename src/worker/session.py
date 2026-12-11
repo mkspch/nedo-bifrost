@@ -1,0 +1,1801 @@
+"""Stateful NeDO GPU simulation session manager for Maya Bifrost.
+
+Handles:
+- Cloth meshes (single or multi-layer, merged into one unified NeDO Model)
+- Volumetric tetrahedral meshes (TetModelBuilder + TetEnergy)
+- Panel stitching, vertex gluing, pin constraints, and animated body attachments
+- Per-vertex external accelerations & drags from Bifrost Simulation::Influence::*
+- Maya cm <-> NeDO meter unit scaling
+- Sequential frame stepping, auto-reset at start_frame, and in-memory frame cache
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+import numpy as np
+import torch
+import warp as wp
+
+from .win_compat import configure_environment, install_triton_fallback_if_needed
+
+configure_environment()
+install_triton_fallback_if_needed()
+
+from nedo.collision.hash import Detector
+from nedo.collision.topology import contact_filter_keys, stitch_contact_filter_keys
+from nedo.config import Material, NetworkConfig, PhysicsConfig, SolverConfig, TetMaterial, load_checkpoint
+from nedo.energy import StitchEnergy
+from nedo.model import Model, ModelBuilder, TetModelBuilder
+from nedo.nn.network import LearnedOptimizer
+from nedo.state import Control, State
+
+from .body_query import make_body_query
+from .constraints import BreakableStitchEnergy, CompiledConstraints, compile_constraints, compute_attachment_targets
+from .influences import BifrostNeDOSolver
+from .tearing import split_overstretched_cloth
+
+
+class NetworkCache:
+    """Caches loaded LearnedOptimizer checkpoints on GPU across sessions."""
+
+    def __init__(self, device: torch.device):
+        self.device = device
+        self._cache: dict[str, LearnedOptimizer] = {}
+
+    def get(self, weights_path: str | Path) -> LearnedOptimizer:
+        key = str(Path(weights_path).resolve())
+        if key not in self._cache:
+            ckpt = load_checkpoint(key)
+            net_cfg = NetworkConfig(**ckpt["config"]["network"])
+            net = LearnedOptimizer(
+                width=net_cfg.width,
+                depth=net_cfg.depth,
+                initial_scale=net_cfg.initial_scale,
+            )
+            net.load_state_dict(ckpt["network"])
+            net.to(self.device).eval()
+            for p in net.parameters():
+                p.requires_grad_(False)
+            self._cache[key] = net
+        return self._cache[key]
+
+
+@dataclass
+class SubSolverState:
+    """One active NeDO solver domain (either merged cloth domain or merged tet domain)."""
+    kind: str  # "cloth" or "tet"
+    solver: BifrostNeDOSolver
+    constraints: CompiledConstraints
+    rest_positions_m: torch.Tensor
+    init_positions_m: torch.Tensor
+    init_velocity_m: torch.Tensor
+    state: State
+    body_prev_m: torch.Tensor
+    vertex_counts: list[int]  # per-source vertex counts for splitting outputs back
+    custom_attach_prev_m: torch.Tensor = field(default_factory=lambda: torch.empty((0, 3), dtype=torch.float32))
+    cloth_counts: list[int] = field(default_factory=list)
+    tet_counts: list[int] = field(default_factory=list)
+    # Dynamic cloth tearing state (only used when enable_tearing=True)
+    enable_tearing: bool = False
+    tear_threshold: float = 1.35
+    torn: bool = False
+    init_faces_np: np.ndarray | None = None
+    curr_faces_np: np.ndarray | None = None
+    init_cloth_counts: list[int] = field(default_factory=list)
+    cloth_face_counts: list[int] = field(default_factory=list)
+    init_pinned_np: np.ndarray | None = None
+    curr_pinned_np: np.ndarray | None = None
+    cloth_material: Material | None = None
+    tet_material: TetMaterial | None = None
+    tet_model: Model | None = None
+    physics_cfg: PhysicsConfig | None = None
+    solver_cfg: SolverConfig | None = None
+    network: Any = None
+    body_faces_t: torch.Tensor | None = None
+    # Per-source start_frame support: list of (v_start, v_end, start_frame)
+    source_start_frames: list[tuple[int, int, int]] = field(default_factory=list)
+    base_pinned_mask: torch.Tensor | None = None
+    had_sleeping: bool = False
+    init_stitch_indices: torch.Tensor | None = None
+    init_attachment_ids: torch.Tensor | None = None
+
+
+@dataclass
+class SimulationSession:
+    session_id: int
+    topology_hash: str
+    device: torch.device
+    scene_scale: float
+    start_frame: int
+    fps: float
+    dt: float
+    enable_memory_cache: bool
+    cloth_domain: SubSolverState | None = None
+    tet_domain: SubSolverState | None = None
+    hybrid_domain: SubSolverState | None = None
+    last_frame: int = -10**9
+    frame_cache: dict[int, tuple] = field(default_factory=dict)
+    max_cache_frames: int = 500
+
+    init_meta: dict[str, Any] | None = None
+    init_arrays: dict[str, np.ndarray] | None = None
+    network: Any = None
+    physics_cfg: PhysicsConfig | None = None
+    solver_cfg: SolverConfig | None = None
+    collider_sign_mode: str = "auto"
+    body_verts_np: np.ndarray | None = None
+    body_faces_np: np.ndarray | None = None
+    body_verts_t: torch.Tensor | None = None
+    body_faces_t: torch.Tensor | None = None
+    has_deferred_sources: bool = False
+    cloth_start_frames: list[int] = field(default_factory=list)
+    tet_start_frames: list[int] = field(default_factory=list)
+    active_cloth_ids: list[int] = field(default_factory=list)
+    active_tet_ids: list[int] = field(default_factory=list)
+
+    def _active_domains(self) -> tuple[SubSolverState, ...]:
+        return tuple(d for d in (self.hybrid_domain, self.cloth_domain, self.tet_domain) if d is not None)
+
+    def _extract_live_source_states(self) -> tuple[dict[tuple[str, int], tuple[torch.Tensor, torch.Tensor]], torch.Tensor | None]:
+        """Extract current (positions_m, velocity_m) per original ('cloth'|'tet', orig_idx) and stitch weights."""
+        live: dict[tuple[str, int], tuple[torch.Tensor, torch.Tensor]] = {}
+        stitch_w: torch.Tensor | None = None
+        if self.hybrid_domain is not None:
+            dom = self.hybrid_domain
+            off = 0
+            for orig_i, cnt in zip(self.active_cloth_ids, dom.cloth_counts):
+                live[("cloth", orig_i)] = (dom.state.positions[off:off + cnt].clone(), dom.state.velocity[off:off + cnt].clone())
+                off += cnt
+            for orig_i, cnt in zip(self.active_tet_ids, dom.tet_counts):
+                live[("tet", orig_i)] = (dom.state.positions[off:off + cnt].clone(), dom.state.velocity[off:off + cnt].clone())
+                off += cnt
+            if isinstance(dom.solver.energy, BreakableStitchEnergy) and len(dom.solver.energy.active_weights) > 0:
+                stitch_w = dom.solver.energy.active_weights.clone()
+        else:
+            if self.cloth_domain is not None:
+                dom = self.cloth_domain
+                off = 0
+                for orig_i, cnt in zip(self.active_cloth_ids, dom.vertex_counts):
+                    live[("cloth", orig_i)] = (dom.state.positions[off:off + cnt].clone(), dom.state.velocity[off:off + cnt].clone())
+                    off += cnt
+                if isinstance(dom.solver.energy, BreakableStitchEnergy) and len(dom.solver.energy.active_weights) > 0:
+                    stitch_w = dom.solver.energy.active_weights.clone()
+            if self.tet_domain is not None:
+                dom = self.tet_domain
+                off = 0
+                for orig_i, cnt in zip(self.active_tet_ids, dom.vertex_counts):
+                    live[("tet", orig_i)] = (dom.state.positions[off:off + cnt].clone(), dom.state.velocity[off:off + cnt].clone())
+                    off += cnt
+        return live, stitch_w
+
+    def _rebuild_for_active_sources(
+        self,
+        new_cloth_ids: list[int],
+        new_tet_ids: list[int],
+        preserve_live: bool = True,
+    ) -> None:
+        """Rebuild solver domains to include only sources whose start_frame <= current frame."""
+        assert self.init_meta is not None and self.init_arrays is not None
+        live, stitch_w = self._extract_live_source_states() if preserve_live else ({}, None)
+        body_prev_saved = None
+        for d in self._active_domains():
+            body_prev_saved = d.body_prev_m.clone()
+            break
+
+        all_cloth = self.init_meta.get("cloth_sources", [])
+        all_tet = self.init_meta.get("tet_sources", [])
+        sub_cloth = [all_cloth[i] for i in new_cloth_ids]
+        sub_tet = [all_tet[i] for i in new_tet_ids]
+
+        sub_arrays: dict[str, np.ndarray] = {}
+        for k, v in self.init_arrays.items():
+            if not k.startswith("cloth_") and not k.startswith("tet_"):
+                sub_arrays[k] = v
+        for new_i, orig_i in enumerate(new_cloth_ids):
+            for suf in ("positions", "rest", "velocity", "faces", "mass_weights", "stretch_weights", "bend_weights", "tear_weights"):
+                ok = f"cloth_{orig_i}_{suf}"
+                if ok in self.init_arrays:
+                    sub_arrays[f"cloth_{new_i}_{suf}"] = self.init_arrays[ok]
+        for new_i, orig_i in enumerate(new_tet_ids):
+            for suf in ("positions", "rest", "velocity", "tets", "mass_weights", "stiffness_weights"):
+                ok = f"tet_{orig_i}_{suf}"
+                if ok in self.init_arrays:
+                    sub_arrays[f"tet_{new_i}_{suf}"] = self.init_arrays[ok]
+
+        c_remap = {orig_i: new_i for new_i, orig_i in enumerate(new_cloth_ids)}
+        t_remap = {orig_i: new_i for new_i, orig_i in enumerate(new_tet_ids)}
+        sub_cons = []
+        for c in self.init_meta.get("constraints", []):
+            dom_k = c.get("domain", "cloth")
+            rmap = c_remap if dom_k == "cloth" else t_remap
+            ctype = c.get("type", "")
+            c_copy = dict(c)
+            if ctype == "glue":
+                sa, sb = int(c.get("source_index_a", 0)), int(c.get("source_index_b", 1))
+                if sa not in rmap or sb not in rmap:
+                    c_copy["enable"] = False
+                else:
+                    c_copy["source_index_a"] = rmap[sa]
+                    c_copy["source_index_b"] = rmap[sb]
+            else:
+                si = int(c.get("source_index", 0))
+                if si not in rmap:
+                    c_copy["enable"] = False
+                else:
+                    c_copy["source_index"] = rmap[si]
+            sub_cons.append(c_copy)
+
+        self.cloth_domain = None
+        self.tet_domain = None
+        self.hybrid_domain = None
+        if sub_cloth and sub_tet:
+            self.hybrid_domain = _build_hybrid_domain(
+                sub_cloth, sub_tet, sub_cons, sub_arrays,
+                self.body_verts_np, self.body_faces_np, self.body_verts_t, self.body_faces_t,
+                self.physics_cfg, self.solver_cfg, self.network, self.scene_scale, self.device,
+                collider_sign_mode=self.collider_sign_mode,
+            )
+        else:
+            if sub_cloth:
+                self.cloth_domain = _build_cloth_domain(
+                    sub_cloth, sub_cons, sub_arrays,
+                    self.body_verts_np, self.body_faces_np, self.body_verts_t, self.body_faces_t,
+                    self.physics_cfg, self.solver_cfg, self.network, self.scene_scale, self.device,
+                    collider_sign_mode=self.collider_sign_mode,
+                )
+            if sub_tet:
+                self.tet_domain = _build_tet_domain(
+                    sub_tet, sub_cons, sub_arrays,
+                    self.body_verts_np, self.body_faces_np, self.body_verts_t, self.body_faces_t,
+                    self.physics_cfg, self.solver_cfg, self.network, self.scene_scale, self.device,
+                    collider_sign_mode=self.collider_sign_mode,
+                )
+
+        self.active_cloth_ids = list(new_cloth_ids)
+        self.active_tet_ids = list(new_tet_ids)
+
+        if preserve_live and live:
+            if self.hybrid_domain is not None:
+                dom = self.hybrid_domain
+                off = 0
+                for orig_i, cnt in zip(self.active_cloth_ids, dom.cloth_counts):
+                    if ("cloth", orig_i) in live and len(live[("cloth", orig_i)][0]) == cnt:
+                        dom.state.positions[off:off + cnt] = live[("cloth", orig_i)][0]
+                        dom.state.velocity[off:off + cnt] = live[("cloth", orig_i)][1]
+                    off += cnt
+                for orig_i, cnt in zip(self.active_tet_ids, dom.tet_counts):
+                    if ("tet", orig_i) in live and len(live[("tet", orig_i)][0]) == cnt:
+                        dom.state.positions[off:off + cnt] = live[("tet", orig_i)][0]
+                        dom.state.velocity[off:off + cnt] = live[("tet", orig_i)][1]
+                    off += cnt
+                if stitch_w is not None and isinstance(dom.solver.energy, BreakableStitchEnergy) and len(dom.solver.energy.active_weights) == len(stitch_w):
+                    dom.solver.energy.active_weights.copy_(stitch_w)
+                if body_prev_saved is not None:
+                    dom.body_prev_m = body_prev_saved.clone()
+            else:
+                if self.cloth_domain is not None:
+                    dom = self.cloth_domain
+                    off = 0
+                    for orig_i, cnt in zip(self.active_cloth_ids, dom.vertex_counts):
+                        if ("cloth", orig_i) in live and len(live[("cloth", orig_i)][0]) == cnt:
+                            dom.state.positions[off:off + cnt] = live[("cloth", orig_i)][0]
+                            dom.state.velocity[off:off + cnt] = live[("cloth", orig_i)][1]
+                        off += cnt
+                    if stitch_w is not None and isinstance(dom.solver.energy, BreakableStitchEnergy) and len(dom.solver.energy.active_weights) == len(stitch_w):
+                        dom.solver.energy.active_weights.copy_(stitch_w)
+                    if body_prev_saved is not None:
+                        dom.body_prev_m = body_prev_saved.clone()
+                if self.tet_domain is not None:
+                    dom = self.tet_domain
+                    off = 0
+                    for orig_i, cnt in zip(self.active_tet_ids, dom.vertex_counts):
+                        if ("tet", orig_i) in live and len(live[("tet", orig_i)][0]) == cnt:
+                            dom.state.positions[off:off + cnt] = live[("tet", orig_i)][0]
+                            dom.state.velocity[off:off + cnt] = live[("tet", orig_i)][1]
+                        off += cnt
+                    if body_prev_saved is not None:
+                        dom.body_prev_m = body_prev_saved.clone()
+
+    def _rebuild_cloth_topology(
+        self,
+        dom: SubSolverState,
+        rest_np: np.ndarray,
+        pos_np: np.ndarray,
+        vel_np: np.ndarray,
+        faces_np: np.ndarray,
+        pinned_np: np.ndarray,
+        cloth_counts: list[int],
+        old_to_new: np.ndarray | None = None,
+    ) -> None:
+        rest_t = torch.as_tensor(rest_np, dtype=torch.float32, device=self.device)
+        pos_t = torch.as_tensor(pos_np, dtype=torch.float32, device=self.device)
+        vel_t = torch.as_tensor(vel_np, dtype=torch.float32, device=self.device)
+        faces_t = torch.as_tensor(faces_np, dtype=torch.long, device=self.device)
+        pinned_t = torch.as_tensor(pinned_np, dtype=torch.bool, device=self.device)
+
+        compiled = dom.constraints
+        old_n_cloth = sum(dom.cloth_counts) if dom.cloth_counts else len(dom.state.positions)
+        new_n_cloth = len(pos_t)
+        dn = new_n_cloth - old_n_cloth
+
+        # Remap stitch_indices and attachment_ids when multi-panel cloth vertices were permuted
+        if old_to_new is not None:
+            if dom.init_stitch_indices is None and len(compiled.stitch_indices) > 0:
+                dom.init_stitch_indices = compiled.stitch_indices.clone()
+            if dom.init_attachment_ids is None and len(compiled.attachment_ids) > 0:
+                dom.init_attachment_ids = compiled.attachment_ids.clone()
+            lut = torch.as_tensor(old_to_new, dtype=torch.long, device=self.device)
+            n_lut = len(lut)
+            if len(compiled.stitch_indices) > 0:
+                si = compiled.stitch_indices
+                mask = (si >= 0) & (si < n_lut)
+                si_new = si.clone()
+                si_new[mask] = lut[si[mask]]
+                if dn != 0:
+                    si_new[si >= n_lut] += dn
+                compiled.stitch_indices = si_new
+            if len(compiled.attachment_ids) > 0:
+                ai = compiled.attachment_ids
+                mask = (ai >= 0) & (ai < n_lut)
+                ai_new = ai.clone()
+                ai_new[mask] = lut[ai[mask]]
+                if dn != 0:
+                    ai_new[ai >= n_lut] += dn
+                compiled.attachment_ids = ai_new
+
+        if dom.kind == "hybrid" and dom.tet_model is not None:
+            # Rebuild cloth_model and re-merge with unchanged tet_model (tet verts shifted by +dn)
+            cloth_model = ModelBuilder(rest_t, faces_t, pinned=pinned_t).build(
+                material=dom.cloth_material,
+                config=dom.physics_cfg,
+                filter_rings=dom.solver_cfg.filter_rings,
+            )
+            tet_model = dom.tet_model
+            merged_rest = torch.cat([cloth_model.rest, tet_model.rest], dim=0).contiguous()
+            merged_faces = torch.cat([cloth_model.faces, tet_model.faces + new_n_cloth], dim=0).contiguous()
+            merged_edges = torch.cat([cloth_model.edges, tet_model.edges + new_n_cloth], dim=0).contiguous()
+            merged_graph_edges = torch.cat([cloth_model.edges, tet_model.graph_edges + new_n_cloth], dim=0).contiguous()
+            merged_dm_inv = torch.cat([cloth_model.dm_inverse, tet_model.dm_inverse], dim=0).contiguous()
+            merged_face_area = torch.cat([cloth_model.face_area, tet_model.face_area], dim=0).contiguous()
+            merged_mass = torch.cat([cloth_model.vertex_mass, tet_model.vertex_mass], dim=0).contiguous()
+            merged_edge_len = torch.cat([cloth_model.rest_edge_length, tet_model.rest_edge_length], dim=0).contiguous()
+            merged_pinned = torch.cat([cloth_model.pinned, tet_model.pinned], dim=0).contiguous()
+
+            if len(compiled.stitch_indices) > 0:
+                vt_filter, ee_filter = stitch_contact_filter_keys(
+                    merged_faces, merged_edges, len(merged_rest), dom.solver_cfg.filter_rings,
+                    compiled.stitch_indices, compiled.stitch_ratios,
+                )
+            else:
+                vt_filter, ee_filter = contact_filter_keys(
+                    merged_faces, merged_edges, len(merged_rest), dom.solver_cfg.filter_rings,
+                )
+
+            model = Model(
+                rest=merged_rest,
+                faces=merged_faces,
+                edges=merged_edges,
+                bending_indices=cloth_model.bending_indices,
+                bending_weight=cloth_model.bending_weight,
+                dm_inverse=merged_dm_inv,
+                face_area=merged_face_area,
+                vertex_mass=merged_mass,
+                rest_edge_length=merged_edge_len,
+                pinned=merged_pinned,
+                vertex_triangle_filter=vt_filter,
+                edge_edge_filter=ee_filter,
+                material=dom.cloth_material,
+                config=dom.physics_cfg,
+                tets=(tet_model.tets + new_n_cloth).contiguous(),
+                tet_dm_inverse=tet_model.tet_dm_inverse,
+                tet_volume=tet_model.tet_volume,
+                tet_stiffness_scale=tet_model.tet_stiffness_scale,
+                tet_material=dom.tet_material,
+                graph_edges=merged_graph_edges,
+            )
+            # Exclude rest-space crack pairs within cloth so dense tears don't blast apart
+            if dom.torn or new_n_cloth > sum(dom.init_cloth_counts):
+                from dataclasses import replace as _dc_replace
+                excl_rad = max(float(dom.physics_cfg.cloth_contact_radius) * 2.5, 0.006)
+                uncapped = _dc_replace(dom.solver_cfg, vt_buffer_size=None, ee_buffer_size=None)
+                rest_pairs = Detector(cloth_model, uncapped).detect(cloth_model.rest, excl_rad, capture=False)
+                nf, ne = len(model.faces), len(model.edges)
+                if len(rest_pairs.vertex_ids) > 0:
+                    vt_ex = rest_pairs.vertex_ids.to(torch.int64) * nf + rest_pairs.face_ids.to(torch.int64)
+                    model.vertex_triangle_filter = torch.cat((model.vertex_triangle_filter, vt_ex)).unique(sorted=True)
+                if len(rest_pairs.edge_a) > 0:
+                    ea, eb = rest_pairs.edge_a.to(torch.int64), rest_pairs.edge_b.to(torch.int64)
+                    ee_ex = torch.cat((ea * ne + eb, eb * ne + ea))
+                    model.edge_edge_filter = torch.cat((model.edge_edge_filter, ee_ex)).unique(sorted=True)
+
+            old_tet_pos = dom.state.positions[old_n_cloth:]
+            old_tet_vel = dom.state.velocity[old_n_cloth:]
+            full_pos_t = torch.cat([pos_t, old_tet_pos], dim=0).contiguous()
+            full_vel_t = torch.cat([vel_t, old_tet_vel], dim=0).contiguous()
+            full_rest_t = merged_rest
+            pin_indices_t = merged_pinned.nonzero().flatten()
+
+            old_energy = dom.solver.energy
+            from dataclasses import replace as _dc_replace2
+            tear_solver_cfg = _dc_replace2(dom.solver_cfg, cuda_graph=False)
+            solver = BifrostNeDOSolver(
+                model, dom.network, dom.body_faces_t,
+                config=tear_solver_cfg,
+                prescribe_pins=compiled.prescribe_pins,
+                body_query=dom.solver.body_query,
+                pin_indices=pin_indices_t,
+            )
+            solver.energy.base.has_cloth_elasticity = True
+            if len(compiled.stitch_indices) > 0 or len(compiled.attachment_ids) > 0:
+                new_se = BreakableStitchEnergy(
+                    solver.energy,
+                    compiled.stitch_indices,
+                    compiled.stitch_ratios,
+                    compiled.stitch_stiffness,
+                    compiled.attachment_ids,
+                    compiled.attachment_stiffness,
+                    break_distances=compiled.stitch_break_distances,
+                )
+                if isinstance(old_energy, BreakableStitchEnergy) and len(old_energy.active_weights) == len(new_se.active_weights):
+                    new_se.active_weights.copy_(old_energy.active_weights)
+                solver.energy = new_se
+
+            # Shift any tet source_start_frames by +dn
+            if dn != 0 and dom.source_start_frames:
+                shifted = []
+                for v0, v1, sf in dom.source_start_frames:
+                    if v0 >= old_n_cloth:
+                        shifted.append((v0 + dn, v1 + dn, sf))
+                    else:
+                        shifted.append((v0, v1, sf))
+                dom.source_start_frames = shifted
+
+            dom.solver = solver
+            dom.rest_positions_m = full_rest_t
+            dom.state = State(positions=full_pos_t, velocity=full_vel_t)
+            dom.base_pinned_mask = merged_pinned.clone()
+            dom.curr_faces_np = faces_np
+            dom.curr_pinned_np = pinned_np
+            dom.cloth_counts = list(cloth_counts)
+            dom.vertex_counts = list(cloth_counts) + list(dom.tet_counts)
+            return
+
+        pin_indices_t = pinned_t.nonzero().flatten()
+        stitches_arg = (
+            (compiled.stitch_indices, compiled.stitch_ratios)
+            if len(compiled.stitch_indices) > 0
+            else None
+        )
+        builder = ModelBuilder(rest_t, faces_t, pinned=pinned_t, stitches=stitches_arg)
+        model = builder.build(
+            material=dom.cloth_material,
+            config=dom.physics_cfg,
+            filter_rings=dom.solver_cfg.filter_rings,
+        )
+        # Exclude newly split crack edges/vertices (which coincide at distance 0 in rest space)
+        # from both VT and EE self-collision so dense meshes never blast apart on tear.
+        if dom.torn or len(rest_t) > len(dom.init_positions_m):
+            from dataclasses import replace as _dc_replace
+            excl_rad = max(float(dom.physics_cfg.cloth_contact_radius) * 2.5, 0.006)
+            uncapped = _dc_replace(dom.solver_cfg, vt_buffer_size=None, ee_buffer_size=None)
+            rest_pairs = Detector(model, uncapped).detect(model.rest, excl_rad, capture=False)
+            nf, ne = len(model.faces), len(model.edges)
+            if len(rest_pairs.vertex_ids) > 0:
+                vt_ex = rest_pairs.vertex_ids.to(torch.int64) * nf + rest_pairs.face_ids.to(torch.int64)
+                model.vertex_triangle_filter = torch.cat((model.vertex_triangle_filter, vt_ex)).unique(sorted=True)
+            if len(rest_pairs.edge_a) > 0:
+                ea, eb = rest_pairs.edge_a.to(torch.int64), rest_pairs.edge_b.to(torch.int64)
+                ee_ex = torch.cat((ea * ne + eb, eb * ne + ea))
+                model.edge_edge_filter = torch.cat((model.edge_edge_filter, ee_ex)).unique(sorted=True)
+        old_energy = dom.solver.energy
+        from dataclasses import replace as _dc_replace2
+        tear_solver_cfg = _dc_replace2(dom.solver_cfg, cuda_graph=False) if dom.enable_tearing else dom.solver_cfg
+        solver = BifrostNeDOSolver(
+            model, dom.network, dom.body_faces_t,
+            config=tear_solver_cfg,
+            prescribe_pins=compiled.prescribe_pins,
+            body_query=dom.solver.body_query,
+            pin_indices=pin_indices_t,
+        )
+        if len(compiled.stitch_indices) > 0 or len(compiled.attachment_ids) > 0:
+            new_se = BreakableStitchEnergy(
+                solver.energy,
+                compiled.stitch_indices,
+                compiled.stitch_ratios,
+                compiled.stitch_stiffness,
+                compiled.attachment_ids,
+                compiled.attachment_stiffness,
+                break_distances=compiled.stitch_break_distances,
+            )
+            if isinstance(old_energy, BreakableStitchEnergy) and len(old_energy.active_weights) == len(new_se.active_weights):
+                new_se.active_weights.copy_(old_energy.active_weights)
+            solver.energy = new_se
+
+        dom.solver = solver
+        dom.rest_positions_m = rest_t
+        dom.state = State(positions=pos_t, velocity=vel_t)
+        dom.base_pinned_mask = pinned_t.clone()
+        dom.curr_faces_np = faces_np
+        dom.curr_pinned_np = pinned_np
+        dom.vertex_counts = list(cloth_counts)
+        dom.cloth_counts = list(cloth_counts)
+
+    def _park_offset(self, si: int) -> torch.Tensor:
+        return torch.tensor([0.0, -50.0 - 10.0 * si, 0.0], dtype=torch.float32, device=self.device)
+
+    def _apply_sleeping_park(self, dom: SubSolverState, frame: int) -> None:
+        any_parked = False
+        for si, (v0, v1, sf) in enumerate(dom.source_start_frames):
+            if sf > frame:
+                dom.state.positions[v0:v1].copy_(dom.init_positions_m[v0:v1] + self._park_offset(si))
+                dom.state.velocity[v0:v1].zero_()
+                if dom.state.previous_velocity is not None:
+                    dom.state.previous_velocity[v0:v1].zero_()
+                any_parked = True
+        if any_parked and dom.solver.iteration_graph is not None:
+            dom.solver.iteration_graph.resident = None
+
+    def _wake_deferred_sources(self, dom: SubSolverState, prev_frame: int, frame: int) -> None:
+        any_woke = False
+        for v0, v1, sf in dom.source_start_frames:
+            if prev_frame < sf <= frame:
+                dom.state.positions[v0:v1].copy_(dom.init_positions_m[v0:v1])
+                dom.state.velocity[v0:v1].copy_(dom.init_velocity_m[v0:v1])
+                if dom.state.previous_velocity is not None:
+                    dom.state.previous_velocity[v0:v1].copy_(dom.init_velocity_m[v0:v1])
+                any_woke = True
+        if any_woke and dom.solver.iteration_graph is not None:
+            dom.solver.iteration_graph.resident = None
+
+    def reset(self) -> None:
+        for dom in self._active_domains():
+            if dom.init_stitch_indices is not None:
+                dom.constraints.stitch_indices = dom.init_stitch_indices.clone()
+            if dom.init_attachment_ids is not None:
+                dom.constraints.attachment_ids = dom.init_attachment_ids.clone()
+            if dom.enable_tearing and dom.torn and dom.init_faces_np is not None:
+                n_init_c = sum(dom.init_cloth_counts) if dom.init_cloth_counts else len(dom.init_positions_m)
+                self._rebuild_cloth_topology(
+                    dom,
+                    dom.rest_positions_m.detach().cpu().numpy()[:n_init_c],
+                    dom.init_positions_m.detach().cpu().numpy()[:n_init_c],
+                    dom.init_velocity_m.detach().cpu().numpy()[:n_init_c],
+                    dom.init_faces_np.copy(),
+                    dom.init_pinned_np.copy() if dom.init_pinned_np is not None else np.zeros(n_init_c, dtype=bool),
+                    list(dom.init_cloth_counts),
+                )
+                if dom.kind == "hybrid":
+                    dom.state = State(
+                        positions=dom.init_positions_m.clone(),
+                        velocity=dom.init_velocity_m.clone(),
+                    )
+                dom.torn = False
+            else:
+                dom.state = State(
+                    positions=dom.init_positions_m.clone(),
+                    velocity=dom.init_velocity_m.clone(),
+                )
+                dom.solver.iteration_graph = None
+            if dom.base_pinned_mask is not None and len(dom.base_pinned_mask) == len(dom.solver.model.pinned):
+                dom.solver.model.pinned.copy_(dom.base_pinned_mask)
+                dom.solver.pin_indices = dom.base_pinned_mask.nonzero().flatten()
+                dom.solver.has_pins = dom.solver.pin_indices.numel() > 0
+            dom.had_sleeping = False
+            if isinstance(dom.solver.energy, BreakableStitchEnergy):
+                dom.solver.energy.reset_weights()
+            self._apply_sleeping_park(dom, self.start_frame)
+        self.last_frame = self.start_frame
+        self.frame_cache.clear()
+
+    def _pack_current_maya_outputs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        inv_s = 1.0 / self.scene_scale if self.scene_scale > 0 else 1.0
+        pos_parts: list[np.ndarray] = []
+        vel_parts: list[np.ndarray] = []
+        faces_out: np.ndarray | None = None
+        for dom in self._active_domains():
+            p_np = (dom.state.positions.detach().cpu().numpy() * inv_s).astype(np.float32)
+            v_np = (dom.state.velocity.detach().cpu().numpy() * inv_s).astype(np.float32)
+            # Display sleeping sources at their static init pose (never underground parked offset)
+            for v0, v1, sf in dom.source_start_frames:
+                if sf > self.last_frame:
+                    p_np[v0:v1] = (dom.init_positions_m[v0:v1].detach().cpu().numpy() * inv_s).astype(np.float32)
+                    v_np[v0:v1] = 0.0
+            pos_parts.append(p_np)
+            vel_parts.append(v_np)
+            if dom.enable_tearing and dom.curr_faces_np is not None:
+                faces_out = dom.curr_faces_np.astype(np.int32)
+        if not pos_parts:
+            empty = np.zeros((0, 3), dtype=np.float32)
+            return empty, empty, None
+        return np.concatenate(pos_parts, axis=0), np.concatenate(vel_parts, axis=0), faces_out
+
+    def _build_custom_attach_m(
+        self, dom: SubSolverState, extra_arrays: dict[str, np.ndarray] | None
+    ) -> torch.Tensor:
+        keys = dom.constraints.custom_target_keys
+        if not keys:
+            return torch.empty((0, 3), dtype=torch.float32, device=self.device)
+        init_m = dom.constraints.custom_target_init_m
+        counts = dom.constraints.custom_target_counts
+        if extra_arrays and init_m is not None and len(counts) == len(keys):
+            parts = []
+            off = 0
+            any_dyn = False
+            for k, cnt in zip(keys, counts):
+                arr = extra_arrays.get(k)
+                if arr is not None and len(arr) == cnt:
+                    parts.append(torch.as_tensor(arr * self.scene_scale, dtype=torch.float32, device=self.device))
+                    any_dyn = True
+                else:
+                    parts.append(init_m[off:off + cnt])
+                off += cnt
+            if any_dyn:
+                return torch.cat(parts, dim=0)
+        if init_m is not None:
+            return init_m.clone()
+        return torch.empty((0, 3), dtype=torch.float32, device=self.device)
+
+    def _update_dynamic_constraint_weights(
+        self,
+        dom: SubSolverState,
+        extra_arrays: dict[str, np.ndarray] | None,
+    ) -> None:
+        if not extra_arrays or not isinstance(dom.solver.energy, BreakableStitchEnergy):
+            return
+        se = dom.solver.energy
+        if dom.constraints.stitch_weight_bindings and len(se.active_weights) > 0:
+            w_np = se._user_stitch_weights.detach().cpu().numpy().copy()
+            changed = False
+            for b in dom.constraints.stitch_weight_bindings:
+                arr = extra_arrays.get(b["key"])
+                if arr is None:
+                    continue
+                n_s = b["end"] - b["start"]
+                if b["kind"] == "glue" and b["local_ids"] is not None and len(arr) == b.get("src_len", -1):
+                    w_np[b["start"]:b["end"]] = np.clip(arr[b["local_ids"]].astype(np.float32), 0.0, 1e6)
+                    changed = True
+                elif len(arr) == n_s:
+                    w_np[b["start"]:b["end"]] = np.clip(arr.astype(np.float32), 0.0, 1e6)
+                    changed = True
+                elif len(arr) == 1:
+                    w_np[b["start"]:b["end"]] = float(np.clip(arr[0], 0.0, 1e6))
+                    changed = True
+            if changed:
+                se.set_stitch_weights(torch.as_tensor(w_np, dtype=torch.float32, device=self.device))
+
+        if dom.constraints.attach_weight_bindings and len(se.attachment_weights) > 0:
+            aw_np = se.attachment_weights.detach().cpu().numpy().copy()
+            changed = False
+            for b in dom.constraints.attach_weight_bindings:
+                arr = extra_arrays.get(b["key"])
+                if arr is None:
+                    continue
+                if len(arr) == b["raw_len"]:
+                    aw_np[b["start"]:b["end"]] = np.clip(arr[b["raw_mask"]][b["kept_idx"]].astype(np.float32), 0.0, 1e6)
+                    changed = True
+                elif b["src_len"] > 0 and len(arr) == b["src_len"]:
+                    aw_np[b["start"]:b["end"]] = np.clip(arr[b["local_ids"]].astype(np.float32), 0.0, 1e6)
+                    changed = True
+                elif len(arr) == 1:
+                    aw_np[b["start"]:b["end"]] = float(np.clip(arr[0], 0.0, 1e6))
+                    changed = True
+            if changed:
+                se.set_attachment_weights(torch.as_tensor(aw_np, dtype=torch.float32, device=self.device))
+
+    def _gather_tear_weights(
+        self,
+        dom: SubSolverState,
+        n_cloth_curr: int,
+        extra_arrays: dict[str, np.ndarray] | None,
+    ) -> np.ndarray | None:
+        if not extra_arrays:
+            return None
+        counts = dom.cloth_counts or dom.vertex_counts
+        has_any = any(f"cloth_{i}_tear_weights" in extra_arrays for i in range(len(counts)))
+        if not has_any:
+            return None
+        chunks = []
+        for i, cnt in enumerate(counts):
+            arr = extra_arrays.get(f"cloth_{i}_tear_weights")
+            if arr is not None and len(arr) == cnt:
+                chunks.append(arr.astype(np.float32))
+            else:
+                chunks.append(np.ones(cnt, dtype=np.float32))
+        merged = np.concatenate(chunks, axis=0)
+        return merged if len(merged) == n_cloth_curr else None
+
+    def _step_domain(
+        self,
+        dom: SubSolverState,
+        frame: int,
+        substeps: int,
+        body_next_m: torch.Tensor,
+        custom_attach_next_m: torch.Tensor,
+        pin_targets_m: torch.Tensor | None,
+        ext_accel_m: torch.Tensor | None,
+        ext_drag: torch.Tensor | None,
+        extra_arrays: dict[str, np.ndarray] | None = None,
+    ) -> dict[str, float]:
+        # Enable/disable custom influence injection (CUDA-graph compatible via fixed GPU buffers)
+        has_inf = (
+            (ext_accel_m is not None and bool(torch.any(ext_accel_m != 0.0)))
+            or (ext_drag is not None and bool(torch.any(ext_drag != 0.0)))
+        )
+        dom.solver.set_influences(ext_accel_m if has_inf else None, ext_drag if has_inf else None)
+        self._update_dynamic_constraint_weights(dom, extra_arrays)
+        has_breakable = isinstance(dom.solver.energy, BreakableStitchEnergy) and dom.solver.energy.has_breakable
+
+        body_start = dom.body_prev_m
+        if len(body_start) != len(body_next_m):
+            body_start = body_next_m
+
+        custom_start = dom.custom_attach_prev_m
+        if len(custom_start) != len(custom_attach_next_m):
+            custom_start = custom_attach_next_m
+
+        # Build substep controls by interpolating collider body (and custom attach targets) across substeps
+        controls: list[Control] = []
+        for s in range(substeps):
+            t0 = s / substeps
+            t1 = (s + 1) / substeps
+            if len(body_next_m) > 0:
+                b_curr = torch.lerp(body_start, body_next_m, t0)
+                b_next = torch.lerp(body_start, body_next_m, t1)
+            else:
+                b_curr = body_next_m
+                b_next = body_next_m
+
+            att_targets = None
+            att_targets_prev = None
+            if len(dom.constraints.attachment_ids) > 0:
+                if len(custom_attach_next_m) > 0:
+                    c_curr = torch.lerp(custom_start, custom_attach_next_m, t0)
+                    c_next = torch.lerp(custom_start, custom_attach_next_m, t1)
+                    att_verts_curr = torch.cat([b_curr, c_curr], dim=0) if len(b_curr) > 0 else c_curr
+                    att_verts_next = torch.cat([b_next, c_next], dim=0) if len(b_next) > 0 else c_next
+                else:
+                    att_verts_curr = b_curr
+                    att_verts_next = b_next
+                if len(att_verts_next) > 0:
+                    att_targets = compute_attachment_targets(
+                        att_verts_next,
+                        dom.constraints.attachment_body_ids,
+                        dom.constraints.attachment_barycentric,
+                        dom.constraints.attachment_offsets,
+                    )
+                    if len(att_verts_curr) == len(att_verts_next):
+                        att_targets_prev = compute_attachment_targets(
+                            att_verts_curr,
+                            dom.constraints.attachment_body_ids,
+                            dom.constraints.attachment_barycentric,
+                            dom.constraints.attachment_offsets,
+                        )
+
+            p_targets = None
+            if dom.solver.has_pins:
+                if pin_targets_m is not None and len(pin_targets_m) == len(dom.solver.pin_indices):
+                    p_targets = pin_targets_m
+                else:
+                    p_targets = dom.state.positions[dom.solver.pin_indices]
+
+            ctrl = Control(
+                body_current=b_curr,
+                body_next=b_next,
+                pin_targets=p_targets,
+                attachment_targets=att_targets,
+            )
+            object.__setattr__(ctrl, "prev_attachment_targets", att_targets_prev)
+            controls.append(ctrl)
+
+        if has_breakable:
+            terms = {}
+            for ctrl in controls:
+                terms = dom.solver.step_many(dom.state, [ctrl], compute_last_energy=False)
+                dom.solver.energy.update_broken(dom.state.positions)
+        else:
+            terms = dom.solver.step_many(dom.state, controls, compute_last_energy=False)
+        dom.body_prev_m = body_next_m.clone()
+        dom.custom_attach_prev_m = custom_attach_next_m.clone()
+
+        # Keep still-sleeping deferred sources parked safely underground (0.01 ms GPU copy)
+        if self.has_deferred_sources:
+            self._apply_sleeping_park(dom, frame)
+
+        # Check breakable stitch/glue thresholds after step (for non-breakable no-op)
+        if not has_breakable and isinstance(dom.solver.energy, BreakableStitchEnergy):
+            dom.solver.energy.update_broken(dom.state.positions)
+
+        # Check dynamic edge-splitting cloth tearing (cloth or hybrid domain)
+        if dom.enable_tearing and dom.kind in ("cloth", "hybrid") and dom.curr_faces_np is not None:
+            n_cloth_curr = sum(dom.cloth_counts) if dom.cloth_counts else len(dom.state.positions)
+            curr_pin = dom.curr_pinned_np if dom.curr_pinned_np is not None else np.zeros(n_cloth_curr, dtype=bool)
+            protected = curr_pin.copy()
+            if len(dom.constraints.attachment_ids) > 0:
+                att_ids_np = dom.constraints.attachment_ids.detach().cpu().numpy()
+                att_ids_np = att_ids_np[(att_ids_np >= 0) & (att_ids_np < len(protected))]
+                protected[att_ids_np] = True
+            tear_w = self._gather_tear_weights(dom, n_cloth_curr, extra_arrays)
+            changed, n_rest, n_pos, n_vel, n_faces, n_pin, n_counts, _, _, old_to_new = split_overstretched_cloth(
+                dom.rest_positions_m[:n_cloth_curr].detach().cpu().numpy(),
+                dom.state.positions[:n_cloth_curr].detach().cpu().numpy(),
+                dom.state.velocity[:n_cloth_curr].detach().cpu().numpy(),
+                dom.curr_faces_np,
+                curr_pin,
+                protected,
+                dom.cloth_counts or dom.vertex_counts,
+                dom.cloth_face_counts,
+                dom.tear_threshold,
+                tear_weights=tear_w,
+            )
+            if changed:
+                dom.torn = True
+                self._rebuild_cloth_topology(dom, n_rest, n_pos, n_vel, n_faces, n_pin, n_counts, old_to_new=old_to_new)
+
+        return {k: float(v) for k, v in terms.items()} if terms else {}
+
+    def step_frame(
+        self,
+        frame: int,
+        fps: float,
+        collider_positions_maya: np.ndarray,
+        pin_targets_cloth_maya: np.ndarray | None,
+        pin_targets_tet_maya: np.ndarray | None,
+        ext_accel_cloth_maya: np.ndarray | None,
+        ext_drag_cloth: np.ndarray | None,
+        ext_accel_tet_maya: np.ndarray | None,
+        ext_drag_tet: np.ndarray | None,
+        force_reset: bool = False,
+        extra_arrays: dict[str, np.ndarray] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, list[int], list[int], float, bool]:
+        """Advance or fetch simulated vertex positions, velocities, & optional dynamic faces for `frame`."""
+        t0 = time.perf_counter()
+
+        def _get_counts():
+            if self.hybrid_domain is not None:
+                return list(self.hybrid_domain.cloth_counts), list(self.hybrid_domain.cloth_face_counts)
+            if self.cloth_domain is not None:
+                return list(self.cloth_domain.cloth_counts or self.cloth_domain.vertex_counts), list(self.cloth_domain.cloth_face_counts)
+            return [], []
+
+        # Reset at start_frame or explicit reset
+        if force_reset or frame <= self.start_frame:
+            self.reset()
+            body_m = (
+                torch.as_tensor(collider_positions_maya * self.scene_scale, dtype=torch.float32, device=self.device)
+                if len(collider_positions_maya) > 0
+                else torch.empty((0, 3), dtype=torch.float32, device=self.device)
+            )
+            for dom in self._active_domains():
+                dom.body_prev_m = body_m.clone()
+                dom.custom_attach_prev_m = self._build_custom_attach_m(dom, extra_arrays)
+            pos, vel, faces = self._pack_current_maya_outputs()
+            c_cnt, cf_cnt = _get_counts()
+            if self.enable_memory_cache:
+                self.frame_cache[self.start_frame] = (
+                    pos.copy(), vel.copy(), faces.copy() if faces is not None else None, list(c_cnt), list(cf_cnt)
+                )
+            return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, False
+
+        # Cache hit for scrubbing
+        if self.enable_memory_cache and frame in self.frame_cache:
+            pos, vel, faces, c_cnt, cf_cnt = self.frame_cache[frame]
+            return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, True
+
+        # Backward scrub without cache -> reset & step from start_frame
+        if frame < self.last_frame:
+            self.reset()
+
+        # Wake any deferred sources whose start_frame falls in (last_frame, frame] in-place (ZERO CUDA Graph rebuild!)
+        if self.has_deferred_sources:
+            for dom in self._active_domains():
+                self._wake_deferred_sources(dom, self.last_frame, frame)
+
+        frame_delta = max(1, frame - self.last_frame)
+        frame_dt = (1.0 / max(fps, 1.0)) * frame_delta
+        substeps = max(1, int(round(frame_dt / self.dt)))
+
+        body_next_m = (
+            torch.as_tensor(collider_positions_maya * self.scene_scale, dtype=torch.float32, device=self.device)
+            if len(collider_positions_maya) > 0
+            else torch.empty((0, 3), dtype=torch.float32, device=self.device)
+        )
+
+        if self.hybrid_domain is not None:
+            n_cloth = sum(self.hybrid_domain.cloth_counts)
+            n_tet = sum(self.hybrid_domain.tet_counts)
+            # Combine cloth + tet pin targets if supplied
+            p_parts = []
+            if pin_targets_cloth_maya is not None and len(pin_targets_cloth_maya) > 0:
+                p_parts.append(pin_targets_cloth_maya * self.scene_scale)
+            if pin_targets_tet_maya is not None and len(pin_targets_tet_maya) > 0:
+                p_parts.append(pin_targets_tet_maya * self.scene_scale)
+            p_t = torch.as_tensor(np.concatenate(p_parts, axis=0), dtype=torch.float32, device=self.device) if p_parts else None
+
+            # Combine cloth + tet external accelerations / drags
+            has_ac = ext_accel_cloth_maya is not None and len(ext_accel_cloth_maya) > 0
+            has_at = ext_accel_tet_maya is not None and len(ext_accel_tet_maya) > 0
+            if has_ac or has_at:
+                ac = ext_accel_cloth_maya if has_ac else np.zeros((n_cloth, 3), dtype=np.float32)
+                at = ext_accel_tet_maya if has_at else np.zeros((n_tet, 3), dtype=np.float32)
+                a_t = torch.as_tensor(np.concatenate([ac, at], axis=0), dtype=torch.float32, device=self.device)
+            else:
+                a_t = None
+
+            has_dc = ext_drag_cloth is not None and len(ext_drag_cloth) > 0
+            has_dt = ext_drag_tet is not None and len(ext_drag_tet) > 0
+            if has_dc or has_dt:
+                dc = ext_drag_cloth if has_dc else np.zeros((n_cloth,), dtype=np.float32)
+                dt_arr = ext_drag_tet if has_dt else np.zeros((n_tet,), dtype=np.float32)
+                d_t = torch.as_tensor(np.concatenate([dc, dt_arr], axis=0), dtype=torch.float32, device=self.device)
+            else:
+                d_t = None
+
+            c_t = self._build_custom_attach_m(self.hybrid_domain, extra_arrays)
+            self._step_domain(self.hybrid_domain, frame, substeps, body_next_m, c_t, p_t, a_t, d_t, extra_arrays)
+
+        if self.cloth_domain is not None:
+            p_t = (
+                torch.as_tensor(pin_targets_cloth_maya * self.scene_scale, dtype=torch.float32, device=self.device)
+                if pin_targets_cloth_maya is not None and len(pin_targets_cloth_maya) > 0
+                else None
+            )
+            a_t = (
+                torch.as_tensor(ext_accel_cloth_maya, dtype=torch.float32, device=self.device)
+                if ext_accel_cloth_maya is not None and len(ext_accel_cloth_maya) > 0
+                else None
+            )
+            d_t = (
+                torch.as_tensor(ext_drag_cloth, dtype=torch.float32, device=self.device)
+                if ext_drag_cloth is not None and len(ext_drag_cloth) > 0
+                else None
+            )
+            c_t = self._build_custom_attach_m(self.cloth_domain, extra_arrays)
+            self._step_domain(self.cloth_domain, frame, substeps, body_next_m, c_t, p_t, a_t, d_t, extra_arrays)
+
+        if self.tet_domain is not None:
+            p_t = (
+                torch.as_tensor(pin_targets_tet_maya * self.scene_scale, dtype=torch.float32, device=self.device)
+                if pin_targets_tet_maya is not None and len(pin_targets_tet_maya) > 0
+                else None
+            )
+            a_t = (
+                torch.as_tensor(ext_accel_tet_maya, dtype=torch.float32, device=self.device)
+                if ext_accel_tet_maya is not None and len(ext_accel_tet_maya) > 0
+                else None
+            )
+            d_t = (
+                torch.as_tensor(ext_drag_tet, dtype=torch.float32, device=self.device)
+                if ext_drag_tet is not None and len(ext_drag_tet) > 0
+                else None
+            )
+            c_t = self._build_custom_attach_m(self.tet_domain, extra_arrays)
+            self._step_domain(self.tet_domain, frame, substeps, body_next_m, c_t, p_t, a_t, d_t, extra_arrays)
+
+        self.last_frame = frame
+        pos, vel, faces = self._pack_current_maya_outputs()
+        c_cnt, cf_cnt = _get_counts()
+        if self.enable_memory_cache:
+            if len(self.frame_cache) >= self.max_cache_frames:
+                oldest = min(self.frame_cache.keys())
+                del self.frame_cache[oldest]
+            self.frame_cache[frame] = (
+                pos.copy(), vel.copy(), faces.copy() if faces is not None else None, list(c_cnt), list(cf_cnt)
+            )
+
+        return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, False
+
+
+def build_session(
+    session_id: int,
+    meta: dict[str, Any],
+    arrays: dict[str, np.ndarray],
+    net_cache: NetworkCache,
+    device: torch.device,
+) -> SimulationSession:
+    """Construct a SimulationSession (cloth and/or tet domains) from IPC init data."""
+    wp.init()
+    settings = meta.get("settings", {})
+    scene_scale = float(settings.get("scene_units_in_meters", 0.01))
+    start_frame = int(settings.get("master_start_frame", 1))
+    fps = float(settings.get("fps", 24.0))
+    dt = float(settings.get("dt", 1.0 / 300.0))
+    enable_gravity = bool(settings.get("enable_gravity", True))
+    gravity_mag = float(settings.get("gravity", 9.81)) if enable_gravity else 0.0
+    damping_rate = float(settings.get("damping_rate", 0.0))
+    enable_memory_cache = bool(settings.get("enable_memory_cache", True))
+
+    weights_path = settings.get("weights_path", "")
+    if not weights_path:
+        base = Path(__file__).resolve().parents[2]
+        candidates = [
+            base / "weights" / "2026-12-08.pt",
+            base / "weights" / "2026-12-05.pt",
+            base / "pack" / "weights" / "2026-12-08.pt",
+            base / "pack" / "weights" / "2026-12-05.pt",
+        ]
+        default_w = next((p for p in candidates if p.exists()), candidates[0])
+        weights_path = str(default_w)
+    network = net_cache.get(weights_path)
+
+    physics_cfg = PhysicsConfig(
+        dt=dt,
+        gravity=gravity_mag,
+        damping_rate=damping_rate,
+        body_contact_radius=float(settings.get("body_contact_radius", 0.002)),
+        body_contact_stiffness=float(settings.get("body_contact_stiffness", 1000.0)),
+        cloth_contact_radius=float(settings.get("cloth_contact_radius", 0.002)),
+        cloth_contact_stiffness=float(settings.get("cloth_contact_stiffness", 1000.0)),
+        friction_eps=float(settings.get("friction_eps", 0.01)),
+    )
+    solver_cfg = SolverConfig(
+        iterations=int(settings.get("iterations", 30)),
+        cuda_graph=bool(settings.get("enable_cuda_graph", True)),
+        dat=bool(settings.get("enable_dat", True)),
+        query_radius=float(settings.get("query_radius", 0.02)),
+        dat_gamma=float(settings.get("dat_gamma", 0.85)),
+        reuse_contacts=True,
+        initialization=str(settings.get("initialization", "adaptive")),
+    )
+
+    collider_sign_mode = str(settings.get("collider_sign_mode", "auto"))
+
+    body_verts_np = arrays.get("collider_positions", np.empty((0, 3), dtype=np.float32)) * scene_scale
+    body_faces_np = arrays.get("collider_faces", np.empty((0, 3), dtype=np.int32)).astype(np.int64)
+    body_faces_t = torch.as_tensor(body_faces_np, dtype=torch.long, device=device)
+    body_verts_t = torch.as_tensor(body_verts_np, dtype=torch.float32, device=device)
+
+    cloth_sources = meta.get("cloth_sources", [])
+    tet_sources = meta.get("tet_sources", [])
+    cloth_sfs = [int(s.get("start_frame", start_frame)) for s in cloth_sources]
+    tet_sfs = [int(s.get("start_frame", start_frame)) for s in tet_sources]
+    has_deferred = any(sf > start_frame for sf in cloth_sfs) or any(sf > start_frame for sf in tet_sfs)
+
+    session = SimulationSession(
+        session_id=session_id,
+        topology_hash=str(meta.get("topology_hash", "")),
+        device=device,
+        scene_scale=scene_scale,
+        start_frame=start_frame,
+        fps=fps,
+        dt=dt,
+        enable_memory_cache=enable_memory_cache,
+        last_frame=start_frame,
+        collider_sign_mode=collider_sign_mode,
+        has_deferred_sources=has_deferred,
+        cloth_start_frames=cloth_sfs,
+        tet_start_frames=tet_sfs,
+    )
+
+    if cloth_sources and tet_sources:
+        session.hybrid_domain = _build_hybrid_domain(
+            cloth_sources, tet_sources, meta.get("constraints", []), arrays,
+            body_verts_np, body_faces_np, body_verts_t, body_faces_t,
+            physics_cfg, solver_cfg, network, scene_scale, device,
+            collider_sign_mode=collider_sign_mode,
+        )
+    else:
+        if cloth_sources:
+            session.cloth_domain = _build_cloth_domain(
+                cloth_sources, meta.get("constraints", []), arrays,
+                body_verts_np, body_faces_np, body_verts_t, body_faces_t,
+                physics_cfg, solver_cfg, network, scene_scale, device,
+                collider_sign_mode=collider_sign_mode,
+            )
+        if tet_sources:
+            session.tet_domain = _build_tet_domain(
+                tet_sources, meta.get("constraints", []), arrays,
+                body_verts_np, body_faces_np, body_verts_t, body_faces_t,
+                physics_cfg, solver_cfg, network, scene_scale, device,
+                collider_sign_mode=collider_sign_mode,
+            )
+
+    if has_deferred:
+        for dom in session._active_domains():
+            session._apply_sleeping_park(dom, start_frame)
+
+    return session
+
+
+def _apply_per_cloth_materials(
+    cloth_model: Model,
+    sources_meta: list[dict[str, Any]],
+    vertex_counts: list[int],
+    face_counts: list[int],
+    arrays: dict[str, np.ndarray] | None = None,
+) -> None:
+    """Scale vertex_mass, face_area (stretch/area), and bending_weight per cloth source
+    and per-vertex paintable weight maps (mass_weights, stretch_weights, bend_weights)."""
+    dev = cloth_model.rest.device
+    base_d = sources_meta[0].get("material", {})
+    base_dens = max(float(base_d.get("density", 0.2)), 1e-6)
+    base_ke = float(base_d.get("tri_ke", 10.0))
+    base_ka = float(base_d.get("tri_ka", 20.0))
+    base_stiff = max(base_ke + base_ka, 1e-6)
+    base_bend = max(float(base_d.get("edge_ke", 1e-3)), 1e-9)
+
+    v_off = 0
+    f_off = 0
+    n_verts = len(cloth_model.rest)
+    vert_bend_scale = torch.ones(n_verts, dtype=cloth_model.bending_weight.dtype, device=dev)
+    has_bend_mod = False
+
+    for i, src in enumerate(sources_meta):
+        nv = vertex_counts[i]
+        nf = face_counts[i]
+        mat = src.get("material", {})
+        dens_scale = max(float(mat.get("density", base_dens)), 1e-6) / base_dens
+        stiff_scale = max(float(mat.get("tri_ke", base_ke)) + float(mat.get("tri_ka", base_ka)), 1e-6) / base_stiff
+        bend_scale = max(float(mat.get("edge_ke", base_bend)), 0.0) / base_bend
+
+        # Mass (per-source + optional per-vertex mass_weights)
+        mw = arrays.get(f"cloth_{i}_mass_weights") if arrays else None
+        if mw is not None and len(mw) == nv:
+            mw_t = torch.as_tensor(np.clip(mw.astype(np.float32), 1e-3, 1e4), dtype=cloth_model.vertex_mass.dtype, device=dev)
+            cloth_model.vertex_mass[v_off:v_off + nv].mul_(mw_t * dens_scale)
+        elif abs(dens_scale - 1.0) > 1e-6:
+            cloth_model.vertex_mass[v_off:v_off + nv].mul_(dens_scale)
+
+        # Stretch/area (per-source + optional per-vertex stretch_weights averaged onto faces)
+        sw = arrays.get(f"cloth_{i}_stretch_weights") if arrays else None
+        if sw is not None and len(sw) == nv:
+            sw_t = torch.as_tensor(np.clip(sw.astype(np.float32), 1e-3, 1e4), dtype=cloth_model.face_area.dtype, device=dev)
+            local_f = cloth_model.faces[f_off:f_off + nf] - v_off
+            face_w = sw_t[local_f].mean(dim=1)
+            cloth_model.face_area[f_off:f_off + nf].mul_(face_w * stiff_scale)
+        elif abs(stiff_scale - 1.0) > 1e-6:
+            cloth_model.face_area[f_off:f_off + nf].mul_(stiff_scale)
+
+        # Bending (per-source + optional per-vertex bend_weights)
+        bw = arrays.get(f"cloth_{i}_bend_weights") if arrays else None
+        if bw is not None and len(bw) == nv:
+            bw_t = torch.as_tensor(np.clip(bw.astype(np.float32), 0.0, 1e4), dtype=vert_bend_scale.dtype, device=dev)
+            vert_bend_scale[v_off:v_off + nv] = bw_t * bend_scale
+            has_bend_mod = True
+        elif abs(bend_scale - 1.0) > 1e-6:
+            vert_bend_scale[v_off:v_off + nv] = bend_scale
+            has_bend_mod = True
+
+        v_off += nv
+        f_off += nf
+
+    if len(cloth_model.bending_indices) > 0 and has_bend_mod:
+        h_scale = 0.5 * (vert_bend_scale[cloth_model.bending_indices[:, 0]] + vert_bend_scale[cloth_model.bending_indices[:, 1]])
+        cloth_model.bending_weight.mul_(h_scale)
+
+
+def _build_hybrid_domain(
+    cloth_sources_meta, tet_sources_meta, constraints_meta, arrays,
+    body_verts_np, body_faces_np, body_verts_t, body_faces_t,
+    physics_cfg, solver_cfg, network, scene_scale, device,
+    collider_sign_mode: str = "auto",
+) -> SubSolverState:
+    """Build ONE unified NeDO Model containing both cloth and tet domains for two-way cloth <-> tet collision."""
+    # 1. Gather cloth geometry
+    c_rest_list, c_pos_list, c_vel_list, c_face_list = [], [], [], []
+    cloth_counts: list[int] = []
+    c_offsets: list[int] = []
+    c_voff = 0
+    for i, _src in enumerate(cloth_sources_meta):
+        pos = arrays[f"cloth_{i}_positions"] * scene_scale
+        rest = arrays.get(f"cloth_{i}_rest", arrays[f"cloth_{i}_positions"]) * scene_scale
+        vel = arrays.get(f"cloth_{i}_velocity", np.zeros_like(pos)) * scene_scale
+        faces = arrays[f"cloth_{i}_faces"].astype(np.int64) + c_voff
+        c_rest_list.append(rest)
+        c_pos_list.append(pos)
+        c_vel_list.append(vel)
+        c_face_list.append(faces)
+        cloth_counts.append(len(pos))
+        c_offsets.append(c_voff)
+        c_voff += len(pos)
+
+    c_rest_np = np.concatenate(c_rest_list, axis=0)
+    c_pos_np = np.concatenate(c_pos_list, axis=0)
+    c_vel_np = np.concatenate(c_vel_list, axis=0)
+    c_faces_np = np.concatenate(c_face_list, axis=0)
+    n_cloth = len(c_pos_np)
+
+    # 2. Gather tet geometry + per-tet density & stiffness scale (supports mixed soft + rigid tet bodies!)
+    t_rest_list, t_pos_list, t_vel_list, t_tet_list = [], [], [], []
+    t_dens_chunks, t_stiff_chunks = [], []
+    tet_counts: list[int] = []
+    t_offsets: list[int] = []
+    t_voff = 0
+    base_e = max(float(tet_sources_meta[0].get("material", {}).get("young_modulus", 1e5)), 1e-6)
+    for i, src in enumerate(tet_sources_meta):
+        pos = arrays[f"tet_{i}_positions"] * scene_scale
+        rest = arrays.get(f"tet_{i}_rest", arrays[f"tet_{i}_positions"]) * scene_scale
+        vel = arrays.get(f"tet_{i}_velocity", np.zeros_like(pos)) * scene_scale
+        tets = arrays[f"tet_{i}_tets"].astype(np.int64)
+        nv = len(pos)
+        if len(tets) > 0:
+            tmin, tmax = int(tets.min()), int(tets.max())
+            if tmin < 0 or tmax >= nv:
+                raise ValueError(
+                    f"Tet source {i} has out-of-bounds tet_indices [{tmin}..{tmax}] for {nv} mesh vertices."
+                )
+        mat_i = src.get("material", {})
+        dens_i = float(mat_i.get("density", 1000.0))
+        e_i = float(mat_i.get("young_modulus", base_e))
+        d_arr = np.full(len(tets), dens_i, dtype=np.float32)
+        s_arr = np.full(len(tets), max(e_i / base_e, 1e-6), dtype=np.float32)
+        tmw = arrays.get(f"tet_{i}_mass_weights")
+        if tmw is not None and len(tmw) == nv and len(tets) > 0:
+            d_arr *= np.clip(tmw[tets].mean(axis=1).astype(np.float32), 1e-3, 1e4)
+        tsw = arrays.get(f"tet_{i}_stiffness_weights")
+        if tsw is not None and len(tsw) == nv and len(tets) > 0:
+            s_arr *= np.clip(tsw[tets].mean(axis=1).astype(np.float32), 1e-3, 1e4)
+        t_dens_chunks.append(d_arr)
+        t_stiff_chunks.append(s_arr)
+        t_rest_list.append(rest)
+        t_pos_list.append(pos)
+        t_vel_list.append(vel)
+        t_tet_list.append(tets + t_voff)
+        tet_counts.append(nv)
+        t_offsets.append(t_voff)
+        t_voff += nv
+
+    t_rest_np = np.concatenate(t_rest_list, axis=0)
+    t_pos_np = np.concatenate(t_pos_list, axis=0)
+    t_vel_np = np.concatenate(t_vel_list, axis=0)
+    t_tets_np = np.concatenate(t_tet_list, axis=0)
+    t_dens_t = torch.as_tensor(np.concatenate(t_dens_chunks, axis=0), dtype=torch.float32, device=device)
+    t_stiff_t = torch.as_tensor(np.concatenate(t_stiff_chunks, axis=0), dtype=torch.float32, device=device)
+
+    # 3. Materials
+    c_mat_d = cloth_sources_meta[0].get("material", {})
+    cloth_mat = Material(
+        density=float(c_mat_d.get("density", 0.2)),
+        tri_ke=float(c_mat_d.get("tri_ke", 10.0)),
+        tri_ka=float(c_mat_d.get("tri_ka", 20.0)),
+        edge_ke=float(c_mat_d.get("edge_ke", 1e-3)),
+        friction=float(c_mat_d.get("friction", 0.6)),
+        cloth_friction=c_mat_d.get("cloth_friction", None),
+    )
+    t_mat_d = tet_sources_meta[0].get("material", {})
+    tet_mat = TetMaterial(
+        density=float(t_mat_d.get("density", 1000.0)),
+        young_modulus=float(t_mat_d.get("young_modulus", 1e5)),
+        poisson_ratio=float(t_mat_d.get("poisson_ratio", 0.4)),
+        friction=float(t_mat_d.get("friction", 0.6)),
+    )
+
+    # 4. Collect constraints for both domains, offsetting tet vertex indices by n_cloth
+    c_pins, c_att, c_st, c_gl = _collect_domain_constraints(
+        "cloth", constraints_meta, arrays, c_pos_list, c_offsets, scene_scale,
+    )
+    t_offsets_global = [o + n_cloth for o in t_offsets]
+    t_pins, t_att, t_st, t_gl = _collect_domain_constraints(
+        "tet", constraints_meta, arrays, t_pos_list, t_offsets_global, scene_scale,
+    )
+
+    all_pos_np = np.concatenate([c_pos_np, t_pos_np], axis=0)
+    all_rest_np = np.concatenate([c_rest_np, t_rest_np], axis=0)
+    all_vel_np = np.concatenate([c_vel_np, t_vel_np], axis=0)
+
+    compiled = compile_constraints(
+        len(all_pos_np), all_pos_np, body_verts_np, body_faces_np,
+        c_pins + t_pins, c_att + t_att, c_st + t_st, c_gl + t_gl, device,
+    )
+
+    # 5. Build cloth & tet sub-models using upstream builders, then merge into ONE unified Model
+    c_rest_t = torch.as_tensor(c_rest_np, dtype=torch.float32, device=device)
+    c_faces_t = torch.as_tensor(c_faces_np, dtype=torch.long, device=device)
+    t_rest_t = torch.as_tensor(t_rest_np, dtype=torch.float32, device=device)
+    t_tets_t = torch.as_tensor(t_tets_np, dtype=torch.long, device=device)
+
+    cloth_model = ModelBuilder(
+        c_rest_t, c_faces_t, pinned=compiled.pinned_mask[:n_cloth],
+    ).build(material=cloth_mat, config=physics_cfg, filter_rings=solver_cfg.filter_rings)
+    _apply_per_cloth_materials(cloth_model, cloth_sources_meta, cloth_counts, [len(f) for f in c_face_list], arrays)
+
+    tet_model = TetModelBuilder(
+        t_rest_t, t_tets_t, pinned=compiled.pinned_mask[n_cloth:],
+        tet_density=t_dens_t, tet_stiffness_scale=t_stiff_t,
+    ).build(material=tet_mat, config=physics_cfg, filter_rings=solver_cfg.filter_rings)
+
+    merged_rest = torch.cat([cloth_model.rest, tet_model.rest], dim=0).contiguous()
+    merged_faces = torch.cat([cloth_model.faces, tet_model.faces + n_cloth], dim=0).contiguous()
+    merged_edges = torch.cat([cloth_model.edges, tet_model.edges + n_cloth], dim=0).contiguous()
+    merged_graph_edges = torch.cat([cloth_model.edges, tet_model.graph_edges + n_cloth], dim=0).contiguous()
+    merged_dm_inv = torch.cat([cloth_model.dm_inverse, tet_model.dm_inverse], dim=0).contiguous()
+    # tet_model.face_area is all zeros -> tet boundary faces contribute ZERO cloth stretching energy!
+    merged_face_area = torch.cat([cloth_model.face_area, tet_model.face_area], dim=0).contiguous()
+    merged_mass = torch.cat([cloth_model.vertex_mass, tet_model.vertex_mass], dim=0).contiguous()
+    merged_edge_len = torch.cat([cloth_model.rest_edge_length, tet_model.rest_edge_length], dim=0).contiguous()
+    merged_pinned = torch.cat([cloth_model.pinned, tet_model.pinned], dim=0).contiguous()
+
+    # Recompute contact filters on merged surface (excludes adjacent rings within cloth & tet, ALLOWS cloth <-> tet!)
+    if len(compiled.stitch_indices) > 0:
+        vt_filter, ee_filter = stitch_contact_filter_keys(
+            merged_faces, merged_edges, len(merged_rest), solver_cfg.filter_rings,
+            compiled.stitch_indices, compiled.stitch_ratios,
+        )
+    else:
+        vt_filter, ee_filter = contact_filter_keys(
+            merged_faces, merged_edges, len(merged_rest), solver_cfg.filter_rings,
+        )
+
+    hybrid_model = Model(
+        rest=merged_rest,
+        faces=merged_faces,
+        edges=merged_edges,
+        bending_indices=cloth_model.bending_indices,
+        bending_weight=cloth_model.bending_weight,
+        dm_inverse=merged_dm_inv,
+        face_area=merged_face_area,
+        vertex_mass=merged_mass,
+        rest_edge_length=merged_edge_len,
+        pinned=merged_pinned,
+        vertex_triangle_filter=vt_filter,
+        edge_edge_filter=ee_filter,
+        material=cloth_mat,
+        config=physics_cfg,
+        tets=(tet_model.tets + n_cloth).contiguous(),
+        tet_dm_inverse=tet_model.tet_dm_inverse,
+        tet_volume=tet_model.tet_volume,
+        tet_stiffness_scale=tet_model.tet_stiffness_scale,
+        tet_material=tet_mat,
+        graph_edges=merged_graph_edges,
+    )
+
+    body_q = make_body_query(body_verts_np, body_faces_np, body_faces_t, collider_sign_mode)
+    solver = BifrostNeDOSolver(
+        hybrid_model, network, body_faces_t,
+        config=solver_cfg,
+        prescribe_pins=compiled.prescribe_pins,
+        body_query=body_q,
+        pin_indices=compiled.pin_indices,
+    )
+    # Enable cloth stretching & bending on cloth faces (tet boundary faces have face_area == 0 so they contribute 0)
+    solver.energy.base.has_cloth_elasticity = True
+
+    if len(compiled.stitch_indices) > 0 or len(compiled.attachment_ids) > 0:
+        solver.energy = BreakableStitchEnergy(
+            solver.energy,
+            compiled.stitch_indices,
+            compiled.stitch_ratios,
+            compiled.stitch_stiffness,
+            compiled.attachment_ids,
+            compiled.attachment_stiffness,
+            break_distances=compiled.stitch_break_distances,
+            active_weights=compiled.initial_stitch_weights,
+            attachment_weights=compiled.initial_attachment_weights,
+            attachment_damping=compiled.attachment_damping,
+            vertex_mass=solver.model.vertex_mass,
+            dt=float(solver.model.config.dt),
+        )
+
+    enable_tearing = any(bool(s.get("enable_tearing", False)) for s in cloth_sources_meta)
+    tear_threshold = float(cloth_sources_meta[0].get("tear_threshold", 1.35))
+    cloth_face_counts = [len(f) for f in c_face_list]
+    if enable_tearing and solver_cfg.cuda_graph:
+        from dataclasses import replace as _dc_replace_h
+        solver_cfg = _dc_replace_h(solver_cfg, cuda_graph=False)
+        object.__setattr__(solver.config, "cuda_graph", False)
+
+    source_start_frames: list[tuple[int, int, int]] = []
+    for i, src in enumerate(cloth_sources_meta):
+        sf = int(src.get("start_frame", -10**9))
+        source_start_frames.append((c_offsets[i], c_offsets[i] + cloth_counts[i], sf))
+    for i, src in enumerate(tet_sources_meta):
+        sf = int(src.get("start_frame", -10**9))
+        v0 = n_cloth + t_offsets[i]
+        source_start_frames.append((v0, v0 + tet_counts[i], sf))
+
+    pos_t = torch.as_tensor(all_pos_np, dtype=torch.float32, device=device)
+    vel_t = torch.as_tensor(all_vel_np, dtype=torch.float32, device=device)
+    rest_t = torch.as_tensor(all_rest_np, dtype=torch.float32, device=device)
+
+    return SubSolverState(
+        kind="hybrid",
+        solver=solver,
+        constraints=compiled,
+        rest_positions_m=rest_t,
+        init_positions_m=pos_t,
+        init_velocity_m=vel_t,
+        state=State(positions=pos_t.clone(), velocity=vel_t.clone()),
+        body_prev_m=body_verts_t.clone(),
+        vertex_counts=cloth_counts + tet_counts,
+        custom_attach_prev_m=(
+            compiled.custom_target_init_m.clone()
+            if compiled.custom_target_init_m is not None
+            else torch.empty((0, 3), dtype=torch.float32, device=device)
+        ),
+        cloth_counts=cloth_counts,
+        tet_counts=tet_counts,
+        enable_tearing=enable_tearing,
+        tear_threshold=tear_threshold,
+        torn=False,
+        init_faces_np=c_faces_np.copy(),
+        curr_faces_np=c_faces_np.copy(),
+        init_cloth_counts=list(cloth_counts),
+        cloth_face_counts=cloth_face_counts,
+        init_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
+        curr_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
+        cloth_material=cloth_mat,
+        tet_material=tet_mat,
+        tet_model=tet_model,
+        physics_cfg=physics_cfg,
+        solver_cfg=solver_cfg,
+        network=network,
+        body_faces_t=body_faces_t,
+        source_start_frames=source_start_frames,
+        base_pinned_mask=merged_pinned.clone(),
+    )
+
+
+def _build_cloth_domain(
+    sources_meta, constraints_meta, arrays,
+    body_verts_np, body_faces_np, body_verts_t, body_faces_t,
+    physics_cfg, solver_cfg, network, scene_scale, device,
+    collider_sign_mode: str = "auto",
+) -> SubSolverState:
+    rest_list, pos_list, vel_list, face_list = [], [], [], []
+    vertex_counts: list[int] = []
+    offsets: list[int] = []
+    v_offset = 0
+
+    for i, src in enumerate(sources_meta):
+        pos = arrays[f"cloth_{i}_positions"] * scene_scale
+        rest = arrays.get(f"cloth_{i}_rest", arrays[f"cloth_{i}_positions"]) * scene_scale
+        vel = arrays.get(f"cloth_{i}_velocity", np.zeros_like(pos)) * scene_scale
+        faces = arrays[f"cloth_{i}_faces"].astype(np.int64) + v_offset
+        rest_list.append(rest)
+        pos_list.append(pos)
+        vel_list.append(vel)
+        face_list.append(faces)
+        vertex_counts.append(len(pos))
+        offsets.append(v_offset)
+        v_offset += len(pos)
+
+    rest_np = np.concatenate(rest_list, axis=0)
+    pos_np = np.concatenate(pos_list, axis=0)
+    vel_np = np.concatenate(vel_list, axis=0)
+    faces_np = np.concatenate(face_list, axis=0)
+
+    # Extract cloth material (uses first cloth source material; extensible to per-face later)
+    mat_d = sources_meta[0].get("material", {})
+    material = Material(
+        density=float(mat_d.get("density", 0.2)),
+        tri_ke=float(mat_d.get("tri_ke", 10.0)),
+        tri_ka=float(mat_d.get("tri_ka", 20.0)),
+        edge_ke=float(mat_d.get("edge_ke", 1e-3)),
+        friction=float(mat_d.get("friction", 0.6)),
+        cloth_friction=mat_d.get("cloth_friction", None),
+    )
+
+    # Gather constraints targeting cloth domain (use start-frame pos_np for body attachments & glue proximity)
+    pin_lists, attach_specs, stitch_specs, glue_specs = _collect_domain_constraints(
+        "cloth", constraints_meta, arrays, pos_list, offsets, scene_scale,
+    )
+    compiled = compile_constraints(
+        len(pos_np), pos_np, body_verts_np, body_faces_np,
+        pin_lists, attach_specs, stitch_specs, glue_specs, device,
+    )
+
+    rest_t = torch.as_tensor(rest_np, dtype=torch.float32, device=device)
+    pos_t = torch.as_tensor(pos_np, dtype=torch.float32, device=device)
+    vel_t = torch.as_tensor(vel_np, dtype=torch.float32, device=device)
+    faces_t = torch.as_tensor(faces_np, dtype=torch.long, device=device)
+
+    stitches_arg = (
+        (compiled.stitch_indices, compiled.stitch_ratios)
+        if len(compiled.stitch_indices) > 0
+        else None
+    )
+    builder = ModelBuilder(rest_t, faces_t, pinned=compiled.pinned_mask, stitches=stitches_arg)
+    model = builder.build(material=material, config=physics_cfg, filter_rings=solver_cfg.filter_rings)
+    _apply_per_cloth_materials(model, sources_meta, vertex_counts, [len(f) for f in face_list], arrays)
+
+    body_q = make_body_query(body_verts_np, body_faces_np, body_faces_t, collider_sign_mode)
+    solver = BifrostNeDOSolver(
+        model, network, body_faces_t,
+        config=solver_cfg,
+        prescribe_pins=compiled.prescribe_pins,
+        body_query=body_q,
+        pin_indices=compiled.pin_indices,
+    )
+    if len(compiled.stitch_indices) > 0 or len(compiled.attachment_ids) > 0:
+        solver.energy = BreakableStitchEnergy(
+            solver.energy,
+            compiled.stitch_indices,
+            compiled.stitch_ratios,
+            compiled.stitch_stiffness,
+            compiled.attachment_ids,
+            compiled.attachment_stiffness,
+            break_distances=compiled.stitch_break_distances,
+            active_weights=compiled.initial_stitch_weights,
+            attachment_weights=compiled.initial_attachment_weights,
+            attachment_damping=compiled.attachment_damping,
+            vertex_mass=solver.model.vertex_mass,
+            dt=float(solver.model.config.dt),
+        )
+
+    enable_tearing = any(bool(s.get("enable_tearing", False)) for s in sources_meta)
+    tear_threshold = float(sources_meta[0].get("tear_threshold", 1.35))
+    face_counts = [len(f) for f in face_list]
+    if enable_tearing and solver_cfg.cuda_graph:
+        from dataclasses import replace as _dc_replace3
+        solver_cfg = _dc_replace3(solver_cfg, cuda_graph=False)
+        object.__setattr__(solver.config, "cuda_graph", False)
+
+    source_start_frames: list[tuple[int, int, int]] = []
+    for i, src in enumerate(sources_meta):
+        sf = int(src.get("start_frame", -10**9))
+        source_start_frames.append((offsets[i], offsets[i] + vertex_counts[i], sf))
+
+    return SubSolverState(
+        kind="cloth",
+        solver=solver,
+        constraints=compiled,
+        rest_positions_m=rest_t,
+        init_positions_m=pos_t,
+        init_velocity_m=vel_t,
+        state=State(positions=pos_t.clone(), velocity=vel_t.clone()),
+        body_prev_m=body_verts_t.clone(),
+        vertex_counts=vertex_counts,
+        custom_attach_prev_m=(
+            compiled.custom_target_init_m.clone()
+            if compiled.custom_target_init_m is not None
+            else torch.empty((0, 3), dtype=torch.float32, device=device)
+        ),
+        cloth_counts=list(vertex_counts),
+        enable_tearing=enable_tearing,
+        tear_threshold=tear_threshold,
+        torn=False,
+        init_faces_np=faces_np.copy(),
+        curr_faces_np=faces_np.copy(),
+        init_cloth_counts=list(vertex_counts),
+        cloth_face_counts=face_counts,
+        init_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
+        curr_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
+        cloth_material=material,
+        physics_cfg=physics_cfg,
+        solver_cfg=solver_cfg,
+        network=network,
+        body_faces_t=body_faces_t,
+        source_start_frames=source_start_frames,
+        base_pinned_mask=compiled.pinned_mask.clone(),
+    )
+
+
+def _build_tet_domain(
+    sources_meta, constraints_meta, arrays,
+    body_verts_np, body_faces_np, body_verts_t, body_faces_t,
+    physics_cfg, solver_cfg, network, scene_scale, device,
+    collider_sign_mode: str = "auto",
+) -> SubSolverState:
+    rest_list, pos_list, vel_list, tet_list = [], [], [], []
+    t_dens_chunks, t_stiff_chunks = [], []
+    vertex_counts: list[int] = []
+    offsets: list[int] = []
+    v_offset = 0
+    base_e = max(float(sources_meta[0].get("material", {}).get("young_modulus", 100000.0)), 1e-6)
+
+    for i, src in enumerate(sources_meta):
+        pos = arrays[f"tet_{i}_positions"] * scene_scale
+        rest = arrays.get(f"tet_{i}_rest", arrays[f"tet_{i}_positions"]) * scene_scale
+        vel = arrays.get(f"tet_{i}_velocity", np.zeros_like(pos)) * scene_scale
+        raw_tets = arrays[f"tet_{i}_tets"].astype(np.int64)
+        if len(raw_tets) > 0:
+            tmax = int(raw_tets.max())
+            tmin = int(raw_tets.min())
+            if tmin < 0 or tmax >= len(pos):
+                raise ValueError(
+                    f"Tet source {i} has out-of-bounds tet_indices [{tmin}..{tmax}] for mesh with "
+                    f"{len(pos)} vertices (note: separate_mesh / bake_instanced_geometry strip interior tet vertices; "
+                    f"use transform_points inside a for_each loop over scattered point transforms instead)."
+                )
+        mat_i = src.get("material", {})
+        dens_i = float(mat_i.get("density", 1000.0))
+        e_i = float(mat_i.get("young_modulus", base_e))
+        d_arr = np.full(len(raw_tets), dens_i, dtype=np.float32)
+        s_arr = np.full(len(raw_tets), max(e_i / base_e, 1e-6), dtype=np.float32)
+        tmw = arrays.get(f"tet_{i}_mass_weights")
+        if tmw is not None and len(tmw) == len(pos) and len(raw_tets) > 0:
+            d_arr *= np.clip(tmw[raw_tets].mean(axis=1).astype(np.float32), 1e-3, 1e4)
+        tsw = arrays.get(f"tet_{i}_stiffness_weights")
+        if tsw is not None and len(tsw) == len(pos) and len(raw_tets) > 0:
+            s_arr *= np.clip(tsw[raw_tets].mean(axis=1).astype(np.float32), 1e-3, 1e4)
+        t_dens_chunks.append(d_arr)
+        t_stiff_chunks.append(s_arr)
+        tets = raw_tets + v_offset
+        rest_list.append(rest)
+        pos_list.append(pos)
+        vel_list.append(vel)
+        tet_list.append(tets)
+        vertex_counts.append(len(pos))
+        offsets.append(v_offset)
+        v_offset += len(pos)
+
+    rest_np = np.concatenate(rest_list, axis=0)
+    pos_np = np.concatenate(pos_list, axis=0)
+    vel_np = np.concatenate(vel_list, axis=0)
+    tets_np = np.concatenate(tet_list, axis=0)
+    t_dens_t = torch.as_tensor(np.concatenate(t_dens_chunks, axis=0), dtype=torch.float32, device=device)
+    t_stiff_t = torch.as_tensor(np.concatenate(t_stiff_chunks, axis=0), dtype=torch.float32, device=device)
+
+    mat_d = sources_meta[0].get("material", {})
+    tet_mat = TetMaterial(
+        density=float(mat_d.get("density", 1000.0)),
+        young_modulus=float(mat_d.get("young_modulus", 100000.0)),
+        poisson_ratio=float(mat_d.get("poisson_ratio", 0.4)),
+        friction=float(mat_d.get("friction", 0.6)),
+        cloth_friction=mat_d.get("cloth_friction", None),
+    )
+
+    pin_lists, attach_specs, stitch_specs, glue_specs = _collect_domain_constraints(
+        "tet", constraints_meta, arrays, pos_list, offsets, scene_scale,
+    )
+    compiled = compile_constraints(
+        len(pos_np), pos_np, body_verts_np, body_faces_np,
+        pin_lists, attach_specs, stitch_specs, glue_specs, device,
+    )
+
+    rest_t = torch.as_tensor(rest_np, dtype=torch.float32, device=device)
+    pos_t = torch.as_tensor(pos_np, dtype=torch.float32, device=device)
+    vel_t = torch.as_tensor(vel_np, dtype=torch.float32, device=device)
+    tets_t = torch.as_tensor(tets_np, dtype=torch.long, device=device)
+
+    builder = TetModelBuilder(
+        rest_t, tets_t, pinned=compiled.pinned_mask,
+        tet_density=t_dens_t, tet_stiffness_scale=t_stiff_t,
+    )
+    model = builder.build(material=tet_mat, config=physics_cfg, filter_rings=solver_cfg.filter_rings)
+
+    body_q = make_body_query(body_verts_np, body_faces_np, body_faces_t, collider_sign_mode)
+    solver = BifrostNeDOSolver(
+        model, network, body_faces_t,
+        config=solver_cfg,
+        prescribe_pins=compiled.prescribe_pins,
+        body_query=body_q,
+        pin_indices=compiled.pin_indices,
+    )
+    if len(compiled.stitch_indices) > 0 or len(compiled.attachment_ids) > 0:
+        solver.energy = BreakableStitchEnergy(
+            solver.energy,
+            compiled.stitch_indices,
+            compiled.stitch_ratios,
+            compiled.stitch_stiffness,
+            compiled.attachment_ids,
+            compiled.attachment_stiffness,
+            break_distances=compiled.stitch_break_distances,
+            active_weights=compiled.initial_stitch_weights,
+            attachment_weights=compiled.initial_attachment_weights,
+            attachment_damping=compiled.attachment_damping,
+            vertex_mass=solver.model.vertex_mass,
+            dt=float(solver.model.config.dt),
+        )
+
+    source_start_frames: list[tuple[int, int, int]] = []
+    for i, src in enumerate(sources_meta):
+        sf = int(src.get("start_frame", -10**9))
+        source_start_frames.append((offsets[i], offsets[i] + vertex_counts[i], sf))
+
+    return SubSolverState(
+        kind="tet",
+        solver=solver,
+        constraints=compiled,
+        rest_positions_m=rest_t,
+        init_positions_m=pos_t,
+        init_velocity_m=vel_t,
+        state=State(positions=pos_t.clone(), velocity=vel_t.clone()),
+        body_prev_m=body_verts_t.clone(),
+        vertex_counts=vertex_counts,
+        custom_attach_prev_m=(
+            compiled.custom_target_init_m.clone()
+            if compiled.custom_target_init_m is not None
+            else torch.empty((0, 3), dtype=torch.float32, device=device)
+        ),
+        source_start_frames=source_start_frames,
+        base_pinned_mask=compiled.pinned_mask.clone(),
+    )
+
+
+def _collect_domain_constraints(domain, constraints_meta, arrays, rest_list, offsets, scene_scale):
+    pin_lists: list[np.ndarray] = []
+    attach_specs: list[dict] = []
+    stitch_specs: list[dict] = []
+    glue_specs: list[dict] = []
+
+    for ci, c in enumerate(constraints_meta):
+        if c.get("domain", "cloth") != domain or not c.get("enable", True):
+            continue
+        ctype = c.get("type", "")
+        src_idx = int(c.get("source_index", 0))
+        base_off = offsets[src_idx] if 0 <= src_idx < len(offsets) else 0
+
+        w_key = f"constraint_{ci}_weights"
+        w_arr = arrays.get(w_key)
+
+        if ctype == "pin":
+            idx = arrays.get(f"constraint_{ci}_indices")
+            if idx is not None and len(idx) > 0:
+                if w_arr is not None and len(w_arr) > 0 and 0 <= src_idx < len(rest_list):
+                    # Animated/releasable pin -> high-stiffness self-anchor attachment inside CUDA Graph
+                    local_idx = idx.astype(np.int64)
+                    valid_l = (local_idx >= 0) & (local_idx < len(rest_list[src_idx]))
+                    local_idx = local_idx[valid_l]
+                    if len(local_idx) > 0:
+                        anchor_pts = rest_list[src_idx][local_idx]
+                        n_p = len(anchor_pts)
+                        tri_v = np.empty((n_p * 3, 3), dtype=np.float32)
+                        tri_v[0::3] = anchor_pts
+                        tri_v[1::3] = anchor_pts + np.array([1e-3, 0.0, 0.0], dtype=np.float32)
+                        tri_v[2::3] = anchor_pts + np.array([0.0, 1e-3, 0.0], dtype=np.float32)
+                        tri_f = np.arange(n_p * 3, dtype=np.int64).reshape(n_p, 3)
+                        attach_specs.append({
+                            "vertex_ids": local_idx + base_off,
+                            "local_vertex_ids": local_idx,
+                            "src_num_verts": len(rest_list[src_idx]),
+                            "max_distance": 0.0,
+                            "stiffness": 500.0,
+                            "target_key": f"pin_anchor_{ci}",
+                            "target_positions": tri_v,
+                            "target_faces": tri_f,
+                            "weight_key": w_key,
+                            "weights": w_arr,
+                        })
+                else:
+                    pin_lists.append(idx.astype(np.int64) + base_off)
+        elif ctype == "attach":
+            idx = arrays.get(f"constraint_{ci}_indices")
+            b_mode = str(c.get("binding_mode", "Closest Surface"))
+            max_dist_m = float(c.get("max_distance", 0.0)) * scene_scale
+            if (idx is None or len(idx) == 0) and (max_dist_m > 0.0 or b_mode == "Match Vertex (Goal)") and 0 <= src_idx < len(rest_list):
+                idx = np.arange(len(rest_list[src_idx]), dtype=np.int64)
+            if idx is not None and len(idx) > 0:
+                local_idx = idx.astype(np.int64)
+                spec: dict[str, Any] = {
+                    "vertex_ids": local_idx + base_off,
+                    "local_vertex_ids": local_idx,
+                    "src_num_verts": len(rest_list[src_idx]) if 0 <= src_idx < len(rest_list) else 0,
+                    "binding_mode": b_mode,
+                    "max_distance": max_dist_m,
+                    "stiffness": float(c.get("stiffness", 1000.0)),
+                    "damping_ratio": float(c.get("damping_ratio", 0.0)),
+                    "weight_key": w_key if w_arr is not None else "",
+                    "weights": w_arr,
+                }
+                t_key = f"constraint_{ci}_target_positions"
+                t_pos = arrays.get(t_key)
+                t_faces = arrays.get(f"constraint_{ci}_target_faces")
+                if t_pos is not None and len(t_pos) > 0 and (b_mode == "Match Vertex (Goal)" or (t_faces is not None and len(t_faces) > 0)):
+                    spec["target_key"] = t_key
+                    spec["target_positions"] = t_pos * scene_scale
+                    if t_faces is not None and len(t_faces) > 0:
+                        spec["target_faces"] = t_faces.astype(np.int64)
+                attach_specs.append(spec)
+        elif ctype == "stitch":
+            idx = arrays.get(f"constraint_{ci}_indices")
+            rat = arrays.get(f"constraint_{ci}_ratios")
+            if idx is not None and len(idx) > 0:
+                stitch_specs.append({
+                    "indices": idx.astype(np.int64) + base_off,
+                    "ratios": rat,
+                    "stiffness": float(c.get("stiffness", 1000.0)),
+                    "break_distance": float(c.get("break_distance", 0.0)) * scene_scale,
+                    "weight_key": w_key if w_arr is not None else "",
+                    "weights": w_arr,
+                })
+        elif ctype == "glue":
+            sa = int(c.get("source_index_a", 0))
+            sb = int(c.get("source_index_b", min(1, len(rest_list) - 1)))
+            if 0 <= sa < len(rest_list) and 0 <= sb < len(rest_list):
+                glue_specs.append({
+                    "positions_a": rest_list[sa],
+                    "offset_a": offsets[sa],
+                    "positions_b": rest_list[sb],
+                    "offset_b": offsets[sb],
+                    "max_distance": float(c.get("max_distance", 1.0)) * scene_scale,
+                    "stiffness": float(c.get("stiffness", 5000.0)),
+                    "break_distance": float(c.get("break_distance", 0.0)) * scene_scale,
+                    "weight_key": w_key if w_arr is not None else "",
+                    "weights": w_arr,
+                })
+
+    return pin_lists, attach_specs, stitch_specs, glue_specs

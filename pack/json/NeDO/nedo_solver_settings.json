@@ -1,0 +1,631 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "compounds": [
+        {
+            "name": "Simulation::NeDO::nedo_solver_settings",
+            "metadata": [
+                {
+                    "metaName": "type",
+                    "metaType": "string",
+                    "metaValue": "BifrostGraph,Simulation::NeDO,nedo_solver_settings"
+                },
+                {
+                    "metaName": "documentation",
+                    "metaType": "string",
+                    "metaValue": "../../docs/Simulation_NeDO_nedo_solver_settings.md"
+                },
+                {
+                    "metaName": "UILayout",
+                    "metaType": "string",
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_solver\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Quality & Stepping\",\n                \"items\": [\n                    {\n                        \"port\": \"substeps\"\n                    },\n                    {\n                        \"port\": \"iterations\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Forces\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_gravity\"\n                    },\n                    {\n                        \"port\": \"gravity\"\n                    },\n                    {\n                        \"port\": \"damping\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Collisions\",\n                \"items\": [\n                    {\n                        \"port\": \"collision_thickness\"\n                    },\n                    {\n                        \"port\": \"collision_stiffness\"\n                    },\n                    {\n                        \"port\": \"enable_self_collision\"\n                    },\n                    {\n                        \"port\": \"self_collision_thickness\"\n                    },\n                    {\n                        \"port\": \"self_collision_stiffness\"\n                    },\n                    {\n                        \"port\": \"collider_sign_mode\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"prevent_intersections\"\n                    },\n                    {\n                        \"port\": \"intersection_safety\"\n                    },\n                    {\n                        \"port\": \"collision_search_radius\"\n                    },\n                    {\n                        \"port\": \"scene_units_in_meters\"\n                    },\n                    {\n                        \"port\": \"weights_path\"\n                    }\n                ],\n                \"unique_id\": 5\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Performance\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_cuda_graph\"\n                    },\n                    {\n                        \"port\": \"enable_memory_cache\"\n                    }\n                ],\n                \"unique_id\": 6\n            }\n        ]\n    }\n}\n"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "enable_solver",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "start_frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1f"
+                },
+                {
+                    "portName": "substeps",
+                    "portDirection": "input",
+                    "portType": "int",
+                    "portDefault": "10L",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "30"
+                        }
+                    ]
+                },
+                {
+                    "portName": "iterations",
+                    "portDirection": "input",
+                    "portType": "int",
+                    "portDefault": "10L",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "50"
+                        }
+                    ]
+                },
+                {
+                    "portName": "enable_gravity",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "gravity",
+                    "portDirection": "input",
+                    "portType": "Math::float3",
+                    "portDefault": {
+                        "x": "0f",
+                        "y": "-9.81f",
+                        "z": "0f"
+                    }
+                },
+                {
+                    "portName": "damping",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "collision_thickness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.2f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "5.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "collision_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1000.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "50000.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "enable_self_collision",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "self_collision_thickness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.2f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "5.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "self_collision_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1000.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "50000.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "collider_sign_mode",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "auto",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={auto;parity;normal}"
+                        }
+                    ]
+                },
+                {
+                    "portName": "prevent_intersections",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "intersection_safety",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.85f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "collision_search_radius",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "2.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "20.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "scene_units_in_meters",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.01f"
+                },
+                {
+                    "portName": "weights_path",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": ""
+                },
+                {
+                    "portName": "enable_cuda_graph",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "enable_memory_cache",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "solver_settings",
+                    "portDirection": "output",
+                    "portType": "Object"
+                }
+            ],
+            "compoundNodes": [
+                {
+                    "nodeName": "sp_0",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_1",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_2",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_3",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_4",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_5",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_6",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_7",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_8",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_9",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_10",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_11",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_12",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_13",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_14",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_15",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_16",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_17",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_18",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_19",
+                    "nodeType": "Core::Object::set_property"
+                }
+            ],
+            "connections": [
+                {
+                    "source": ".enable_solver",
+                    "target": "sp_0.value"
+                },
+                {
+                    "source": "sp_0.out_object",
+                    "target": "sp_1.object"
+                },
+                {
+                    "source": ".start_frame",
+                    "target": "sp_1.value"
+                },
+                {
+                    "source": "sp_1.out_object",
+                    "target": "sp_2.object"
+                },
+                {
+                    "source": ".substeps",
+                    "target": "sp_2.value"
+                },
+                {
+                    "source": "sp_2.out_object",
+                    "target": "sp_3.object"
+                },
+                {
+                    "source": ".iterations",
+                    "target": "sp_3.value"
+                },
+                {
+                    "source": "sp_3.out_object",
+                    "target": "sp_4.object"
+                },
+                {
+                    "source": ".enable_gravity",
+                    "target": "sp_4.value"
+                },
+                {
+                    "source": "sp_4.out_object",
+                    "target": "sp_5.object"
+                },
+                {
+                    "source": ".gravity",
+                    "target": "sp_5.value"
+                },
+                {
+                    "source": "sp_5.out_object",
+                    "target": "sp_6.object"
+                },
+                {
+                    "source": ".damping",
+                    "target": "sp_6.value"
+                },
+                {
+                    "source": "sp_6.out_object",
+                    "target": "sp_7.object"
+                },
+                {
+                    "source": ".collision_thickness",
+                    "target": "sp_7.value"
+                },
+                {
+                    "source": "sp_7.out_object",
+                    "target": "sp_8.object"
+                },
+                {
+                    "source": ".collision_stiffness",
+                    "target": "sp_8.value"
+                },
+                {
+                    "source": "sp_8.out_object",
+                    "target": "sp_9.object"
+                },
+                {
+                    "source": ".enable_self_collision",
+                    "target": "sp_9.value"
+                },
+                {
+                    "source": "sp_9.out_object",
+                    "target": "sp_10.object"
+                },
+                {
+                    "source": ".self_collision_thickness",
+                    "target": "sp_10.value"
+                },
+                {
+                    "source": "sp_10.out_object",
+                    "target": "sp_11.object"
+                },
+                {
+                    "source": ".self_collision_stiffness",
+                    "target": "sp_11.value"
+                },
+                {
+                    "source": "sp_11.out_object",
+                    "target": "sp_12.object"
+                },
+                {
+                    "source": ".collider_sign_mode",
+                    "target": "sp_12.value"
+                },
+                {
+                    "source": "sp_12.out_object",
+                    "target": "sp_13.object"
+                },
+                {
+                    "source": ".prevent_intersections",
+                    "target": "sp_13.value"
+                },
+                {
+                    "source": "sp_13.out_object",
+                    "target": "sp_14.object"
+                },
+                {
+                    "source": ".intersection_safety",
+                    "target": "sp_14.value"
+                },
+                {
+                    "source": "sp_14.out_object",
+                    "target": "sp_15.object"
+                },
+                {
+                    "source": ".collision_search_radius",
+                    "target": "sp_15.value"
+                },
+                {
+                    "source": "sp_15.out_object",
+                    "target": "sp_16.object"
+                },
+                {
+                    "source": ".scene_units_in_meters",
+                    "target": "sp_16.value"
+                },
+                {
+                    "source": "sp_16.out_object",
+                    "target": "sp_17.object"
+                },
+                {
+                    "source": ".weights_path",
+                    "target": "sp_17.value"
+                },
+                {
+                    "source": "sp_17.out_object",
+                    "target": "sp_18.object"
+                },
+                {
+                    "source": ".enable_cuda_graph",
+                    "target": "sp_18.value"
+                },
+                {
+                    "source": "sp_18.out_object",
+                    "target": "sp_19.object"
+                },
+                {
+                    "source": ".enable_memory_cache",
+                    "target": "sp_19.value"
+                },
+                {
+                    "source": "sp_19.out_object",
+                    "target": ".solver_settings"
+                }
+            ],
+            "values": [
+                {
+                    "valueName": "sp_0.key",
+                    "valueType": "string",
+                    "value": "enable_solver"
+                },
+                {
+                    "valueName": "sp_1.key",
+                    "valueType": "string",
+                    "value": "start_frame"
+                },
+                {
+                    "valueName": "sp_2.key",
+                    "valueType": "string",
+                    "value": "substeps"
+                },
+                {
+                    "valueName": "sp_3.key",
+                    "valueType": "string",
+                    "value": "iterations"
+                },
+                {
+                    "valueName": "sp_4.key",
+                    "valueType": "string",
+                    "value": "enable_gravity"
+                },
+                {
+                    "valueName": "sp_5.key",
+                    "valueType": "string",
+                    "value": "gravity"
+                },
+                {
+                    "valueName": "sp_6.key",
+                    "valueType": "string",
+                    "value": "damping"
+                },
+                {
+                    "valueName": "sp_7.key",
+                    "valueType": "string",
+                    "value": "collision_thickness"
+                },
+                {
+                    "valueName": "sp_8.key",
+                    "valueType": "string",
+                    "value": "collision_stiffness"
+                },
+                {
+                    "valueName": "sp_9.key",
+                    "valueType": "string",
+                    "value": "enable_self_collision"
+                },
+                {
+                    "valueName": "sp_10.key",
+                    "valueType": "string",
+                    "value": "self_collision_thickness"
+                },
+                {
+                    "valueName": "sp_11.key",
+                    "valueType": "string",
+                    "value": "self_collision_stiffness"
+                },
+                {
+                    "valueName": "sp_12.key",
+                    "valueType": "string",
+                    "value": "collider_sign_mode"
+                },
+                {
+                    "valueName": "sp_13.key",
+                    "valueType": "string",
+                    "value": "prevent_intersections"
+                },
+                {
+                    "valueName": "sp_14.key",
+                    "valueType": "string",
+                    "value": "intersection_safety"
+                },
+                {
+                    "valueName": "sp_15.key",
+                    "valueType": "string",
+                    "value": "collision_search_radius"
+                },
+                {
+                    "valueName": "sp_16.key",
+                    "valueType": "string",
+                    "value": "scene_units_in_meters"
+                },
+                {
+                    "valueName": "sp_17.key",
+                    "valueType": "string",
+                    "value": "weights_path"
+                },
+                {
+                    "valueName": "sp_18.key",
+                    "valueType": "string",
+                    "value": "enable_cuda_graph"
+                },
+                {
+                    "valueName": "sp_19.key",
+                    "valueType": "string",
+                    "value": "enable_memory_cache"
+                }
+            ]
+        }
+    ]
+}

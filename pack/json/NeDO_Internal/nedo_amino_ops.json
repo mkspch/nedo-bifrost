@@ -1,0 +1,161 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "operators": [
+        {
+            "name": "Simulation::NeDO::Internal::nedo_solve_step",
+            "msMangle": "?nedo_solve_step@Internal@NeDO@Simulation@@YAXAEBV?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@00AEBVObject@Bifrost@@MMAEAV?$MutablePtr@V?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@@5@22@Z",
+            "metadata": [
+                {
+                    "metaName": "internal",
+                    "metaType": "string",
+                    "metaValue": "true"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "sources",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "colliders",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "constraints",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "settings",
+                    "portDirection": "input",
+                    "portType": "Object",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1f",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "fps",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "24f",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "cloth_mesh",
+                    "portDirection": "output",
+                    "portType": "array<Object>",
+                    "portConvention": "byReferenceToMutablePtr"
+                },
+                {
+                    "portName": "tet_mesh",
+                    "portDirection": "output",
+                    "portType": "array<Object>",
+                    "portConvention": "byReferenceToMutablePtr"
+                },
+                {
+                    "portName": "diagnostic_geo",
+                    "portDirection": "output",
+                    "portType": "array<Object>",
+                    "portConvention": "byReferenceToMutablePtr"
+                }
+            ]
+        },
+        {
+            "name": "Simulation::NeDO::Internal::nedo_tetrahedralize_mesh",
+            "msMangle": "?nedo_tetrahedralize_mesh@Internal@NeDO@Simulation@@YAXAEBVObject@Bifrost@@_NMM1MAEAV?$MutablePtr@V?$Array@Ufloat3@Math@Bifrost@@@Amino@@@Amino@@AEAV?$MutablePtr@V?$Array@I@Amino@@@7@3AEAV?$MutablePtr@V?$Array@H@Amino@@@7@@Z",
+            "metadata": [
+                {
+                    "metaName": "internal",
+                    "metaType": "string",
+                    "metaValue": "true"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "mesh",
+                    "portDirection": "input",
+                    "portType": "Object",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "use_voxel_cage",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "edge_length_factor",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.05f",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "envelope_epsilon",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.001f",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "optimize",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "voxel_size",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "point_position",
+                    "portDirection": "output",
+                    "portType": "array<Math::float3>",
+                    "portConvention": "byReferenceToMutablePtr"
+                },
+                {
+                    "portName": "face_offset",
+                    "portDirection": "output",
+                    "portType": "array<uint>",
+                    "portConvention": "byReferenceToMutablePtr"
+                },
+                {
+                    "portName": "face_vertex",
+                    "portDirection": "output",
+                    "portType": "array<uint>",
+                    "portConvention": "byReferenceToMutablePtr"
+                },
+                {
+                    "portName": "tet_indices",
+                    "portDirection": "output",
+                    "portType": "array<int>",
+                    "portConvention": "byReferenceToMutablePtr"
+                }
+            ]
+        }
+    ]
+}
