@@ -14,7 +14,7 @@ from pathlib import Path
 import maya.cmds as cmds
 import maya.mel as mel
 
-ROOT = Path(r"c:\Users\markus.pchalek\Documents\_dev\NeDO")
+ROOT = Path(__file__).resolve().parents[1]
 IMG_DIR = ROOT / "docs" / "images"
 IMG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -62,11 +62,12 @@ def _pump(ms: int = 300) -> None:
         time.sleep(0.02)
 
 
-LOG_PATH = Path(r"C:\Users\markus.pchalek\.gemini\antigravity\brain\6ca71b09-ec40-4e1d-b567-5e287edd5f40\scratch\capture_log.txt")
+LOG_PATH = ROOT / "build" / "capture_log.txt"
 
 
 def _log(msg: str) -> None:
     print(msg, flush=True)
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(LOG_PATH, "a", encoding="utf-8") as f:
         f.write(msg + "\n")
 
@@ -84,6 +85,7 @@ def run_capture() -> None:
 def _run_capture_impl() -> None:
     from PySide6 import QtCore, QtGui, QtWidgets
 
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     LOG_PATH.write_text("Starting capture...\n", encoding="utf-8")
     cmds.loadPlugin("bifrostGraph", quiet=True)
     cmds.file(new=True, force=True)

@@ -4,18 +4,18 @@ A native-feeling **Autodesk Maya / Bifrost** integration of **[NeDO (Neural Defo
 
 ## Features
 - **Two-Way Cloth ↔ Soft/Rigid Body Coupling:** Simulate cloth and multiple volumetric tetrahedral objects with independent per-source materials, paintable per-vertex `Weight Maps` (`vary_source_property`), `initial_velocity`, and **zero-rebuild deferred `start_frame` activation** inside one pre-allocated CUDA Graph.
-- **Artist-Friendly Bifrost UX:** Direct physical material sliders, native Bifrost dropdowns (`ComboBox`), collapsible parameter groups (`UILayout`), unified Maya scene units (`cm`), `substeps` stepping, and built-in Info-tab docs + hover tooltips on every port.
+- **Artist-Friendly Bifrost UX:** Direct physical material sliders, native Bifrost dropdown menus, collapsible parameter groups, unified Maya scene units (`cm`), `substeps` stepping, and built-in Info-tab docs + hover tooltips on every port.
 - **Critically Damped Goal & Attach Constraints:** `nedo_attach_constraint` supports both `Closest Surface` and 1:1 `Match Vertex (Goal)` (Maya nCloth *Input Mesh Attract* / Vellum *Pin to Target*) with mass-normalized implicit Kelvin-Voigt `damping_ratio` (`1.0` = zero-overshoot critical damping) and animated `weights` inside CUDA Graph.
 - **Native Bifrost Influences:** Directly supports Bifrost's built-in `wind_influence`, `turbulence_influence`, `drag_influence`, and field influences inside CUDA Graph capture.
 - **Automatic Watertight Collider Detection:** Automatically uses fast ray-parity inside/outside testing for closed meshes (SMPL bodies, props) and normal-sign testing for open/single-sided meshes (ground planes, open shells), with a manual `collider_sign_mode` override.
 - **Real-Time CUDA-Graph Cloth Tearing & Breakable Seams:** Three GPU-accelerated `tear_mode` options on `make_nedo_cloth` — **`Triangle Erosion`** (~50–65 FPS, 0 CUDA Graph recaptures), **`Pre-Split Seams`** (~35–40 FPS, razor-sharp zero-missing-triangle rips, 0 recaptures), and GPU-gated **`Dynamic Edge Split`** — plus distance-based breakable stitch/glue seams (`break_distance`) inside CUDA Graph.
 - **In-Graph Volumetric Meshing:** Built-in `tetrahedralize_mesh` node (`fTetWild` / `VoxelCage` dropdown) converts any closed Maya/Bifrost surface mesh into a simulation-ready tetrahedral mesh.
-- **Zero-Overhead Native Viewport 2.0 Shading:** All demos render directly via `bifrostGraphShape` (`standard_surface_mat` + `assign_material` linked to `initialShadingGroup`), skipping `bifrostGeoToMaya` for maximum FPS.
+- **Zero-Overhead Native Viewport 2.0 Shading:** All demos render directly via `bifrostGraphShape` (`standard_surface_mat` + `assign_material` linked to `initialShadingGroup`), avoiding Maya mesh conversion overhead for maximum FPS.
 - **Maya `NeDO` Menu & Live GPU Worker Reload:** Check worker status, restart the GPU worker without restarting Maya, and open demo scenes directly from the top Maya menu bar.
 - **Zero Admin Rights Required:** Self-contained portable Python 3.12 + PyTorch CUDA + NVIDIA Warp runtime and Maya `.mod` module registration.
 
 ## Custom Bifrost Nodes (`Simulation::NeDO`)
-> 📖 **Full illustrated Node Reference (with Maya 2027 / Bifrost 3.2.0.8 screenshots & parameter docs):** **[docs/NODES.md](docs/NODES.md)**
+> 📖 **Full illustrated Node Reference (with Maya 2027 screenshots & parameter docs):** **[docs/NODES.md](docs/NODES.md)**
 
 | Category | Nodes |
 |---|---|
@@ -81,18 +81,6 @@ If you have multiple Maya versions installed, pick your target with `-MayaVersio
 .\scripts\install.ps1 -BuildFromSource -BifrostLocation "C:\Program Files\Autodesk\Bifrost\Maya2025\2.13.0.0\bifrost"
 ```
 
-#### Rebuilding Only the C++ Operator (Developers)
-After editing `src/cpp/` or `src/worker/`, recompile the DLL and sync worker files in ~5 seconds:
-```powershell
-.\scripts\build_pack.ps1
-# Or for a specific Maya version:
-.\scripts\build_pack.ps1 -MayaVersion 2026
-```
-To regenerate Bifrost JSON compounds and Info-tab docs after editing `scripts/generate_nedo_compounds.py` or `scripts/generate_nedo_docs.py`:
-```powershell
-.\pack\runtime\python\python.exe .\scripts\generate_nedo_compounds.py
-```
-
 ---
 
 ### Uninstall
@@ -124,19 +112,6 @@ All 16 curated demos use native `bifrostGraphShape` Viewport 2.0 shading (`stand
 | 14 | `14_anim_to_sim_goal_release.ma` | Hand-animated goal mesh (`Match Vertex (Goal)`) releasing into free cloth sim, then gliding smoothly back onto the goal via `damping_ratio = 1.2` (zero overshoot, ~66 FPS) |
 | 15 | `15_cloth_tear_ball_drop.ma` | Real-time CUDA-Graph cloth tearing: heavy sphere punches through a 2,048-tri taut cloth net (`Triangle Erosion` default ~50–65 FPS, or switch to `Dynamic Edge Split` to compare) |
 | 16 | `16_cloth_tear_pull_apart.ma` | Pre-painted `Pre-Split Seams` tearing (`nedo_tear_mask`): top-pinned hanging cloth ripped up the middle by two opposing clamps with zero missing triangles & 0 CUDA Graph recaptures |
-
----
-
-## Architecture
-- **C++ Amino SDK Operator (`src/cpp/`):** Thin Bifrost Amino library (`nedo_amino_ops.dll`) that extracts mesh/constraint/influence data (including unit-velocity drag extraction), converts scene units, hashes topology + settings into a deterministic session ID, and transfers arrays over Windows shared memory + Named Pipe IPC.
-- **Persistent GPU Worker (`src/worker/`):** Background PyTorch CUDA + NVIDIA Warp process with CUDA Graph capture (fixed-address GPU buffers for Bifrost influences, animated/breakable stitch & attach weights, mass-normalized Kelvin-Voigt damping, and zero-rebuild deferred `start_frame` activation), automatic watertight collider analysis, and an in-memory frame cache for timeline scrubbing.
-- **Bifrost Compounds & Docs (`pack/json/`, `pack/docs/`):** Native Bifrost JSON compound definitions (`ComboBox` dropdowns, `UILayout` groups) and Info-tab Markdown documentation.
-
-## Packaging a GitHub Release
-```powershell
-.\scripts\package_release.ps1 -Version "1.1.0" -MayaTag "Maya2027.2-Bifrost3.3.0.16"
-```
-Creates a lightweight `dist/NeDO-Bifrost-v1.1.0-Maya2027.2-Bifrost3.3.0.16-win64.zip` ready to upload to GitHub Releases.
 
 ---
 

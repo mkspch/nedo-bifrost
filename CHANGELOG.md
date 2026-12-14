@@ -7,20 +7,21 @@ All notable changes to **NeDO for Maya Bifrost** are documented in this file.
 ### Why This Architecture?
 The public upstream `zhojyu/nedo` repository is a simplified release containing the core neural optimizer, base elasticity, contact, and stitches — it does not include the experimental cloth-tearing or fracture scripts shown in the NeDO paper videos. Because NeDO's local graph neural network is topology-agnostic (no retraining needed for fracture), tearing is handled in the physics wrapper around the solver.
 
-In **v1.0.0**, dynamic mesh resizing forced `cuda_graph=False` and triggered 300–800 ms solver rebuilds (~5–12 FPS). In **v1.1.0**, tearing operates **in-place on fixed-capacity GPU buffers** so CUDA Graph capture stays active across the entire simulation (**5×–10× speedup**, 0 recaptures, ~2 ms frame-1 reset).
+In **v1.0.0**, dynamic mesh resizing disabled CUDA Graph capture and triggered 300–800 ms solver rebuilds (~5–12 FPS). In **v1.1.0**, tearing operates **in-place on fixed-capacity GPU buffers** so CUDA Graph capture stays active across the entire simulation (**5×–10× speedup**, 0 recaptures, ~2 ms frame-1 reset).
 
 ### Added
-- **Real-Time CUDA-Graph Cloth Tearing (`make_nedo_cloth.tear_mode` ComboBox):**
-  - **`Triangle Erosion`** *(default, fastest)*: Zeroes `model.face_area` and adjacent `model.bending_weight` in-place on GPU inside the captured CUDA Graph (**0 recaptures**, ~50–65 FPS on 2k-tri cloth, ~2 ms instant frame-1 reset).
-  - **`Pre-Split Seams`** *(clean rip)*: Un-welds tearable cloth edges on frame 1 into coincident triangle corners coupled by high-stiffness `BreakableStitchEnergy` weld bonds that snap in-place on GPU (**0 recaptures**, **0 missing triangles**, ~40–55 FPS when masked via `tear_weights`).
-  - **`Dynamic Edge Split`** *(optimized legacy)*: Keeps CUDA Graph active on all non-tearing frames via a 0.05 ms GPU stretch gate and batches splits per frame.
+- **Real-Time CUDA-Graph Cloth Tearing (`make_nedo_cloth` → `tear_mode`):**
+  - **`Triangle Erosion`** *(default, fastest)*: Deactivates over-stretched triangles and adjacent bends in-place on GPU inside the captured CUDA Graph (**0 recaptures**, ~50–65 FPS on 2k-tri cloth, ~2 ms instant frame-1 reset).
+  - **`Pre-Split Seams`** *(clean rip)*: Pre-splits tearable cloth edges on frame 1 into coincident triangle corners coupled by material-scaled weld bonds that snap directionally in-place on GPU (**0 recaptures**, **0 missing triangles**, ~40–55 FPS when masked via `tear_weights`).
+  - **`Dynamic Edge Split`** *(optimized legacy)*: Keeps CUDA Graph active on all intact frames via a lightweight GPU stretch check and batches splits per frame.
 - **Two New Real-Time Tearing Demo Scenes:**
   - `scenes/15_cloth_tear_ball_drop.ma` — Heavy sphere punching straight through a 2,048-triangle taut cloth net (`Triangle Erosion` default, with in-graph note to compare `Dynamic Edge Split`).
   - `scenes/16_cloth_tear_pull_apart.ma` — Pre-painted `Pre-Split Seams` demo (`nedo_tear_mask` color set): top-pinned hanging cloth ripped straight up the middle by two opposing bottom clamps with zero missing triangles.
+- **Multi-Version Prebuilt Binaries:** Added prebuilt Windows x64 releases for **Maya 2027.2 + Bifrost 3.3.0.16**, **Maya 2027.2 + Bifrost 3.2.0.8**, and **Maya 2026 + Bifrost 3.3.0.16**.
 - Updated `make_nedo_cloth` Info-tab documentation, `docs/NODES.md`, and refreshed Maya 2027 node screenshots.
 
 ### Performance
-- Removed the hardcoded `cuda_graph=False` fallback when `enable_tearing` is enabled — delivering a **5×–10× speedup** on cloth tearing simulations and eliminating 300–800 ms per-tear solver rebuild stalls.
+- Removed the CUDA Graph fallback when tearing is enabled — delivering a **5×–10× speedup** on cloth tearing simulations and eliminating 300–800 ms per-tear solver rebuild stalls.
 
 ---
 

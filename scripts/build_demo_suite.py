@@ -1,7 +1,6 @@
 r"""Build the curated 12-scene NeDO for Maya Bifrost demo suite.
 
-Run with mayapy under Bifrost 3.2.0.8:
-    $env:MAYA_MODULE_PATH = "C:\PIPELINE_local\ThirdParty\Maya\Bifrost\Maya2027\3.2.0.8"
+Run with mayapy:
     & "C:\Program Files\Autodesk\Maya2027\bin\mayapy.exe" scripts/build_demo_suite.py
 
 Design principles applied to EVERY scene:
@@ -1505,7 +1504,7 @@ def build_12_character_two_layers() -> Path:
     txt = src_scene.read_text(encoding="utf-8", errors="replace")
     # Make Alembic cache path relative to scenes/ so it works anywhere after extraction
     txt = txt.replace(
-        "C:/Users/markus.pchalek/Documents/_dev/NeDO/scenes/examples/cache/two_layers_body.abc",
+        f"{ROOT.as_posix()}/scenes/examples/cache/two_layers_body.abc",
         "scenes/cache/two_layers_body.abc",
     )
     txt = txt.replace("examples/cache/two_layers_body.abc", "scenes/cache/two_layers_body.abc")
