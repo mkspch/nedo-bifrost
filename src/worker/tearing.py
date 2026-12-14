@@ -61,15 +61,18 @@ def gpu_erode_overstretched_faces(
     face_area: torch.Tensor,
     bending_weight: torch.Tensor,
     hinge_faces: torch.Tensor,
-    tear_threshold: float,
+    tear_threshold: float | torch.Tensor,
     tear_weights: torch.Tensor | None = None,
     protected_verts: torch.Tensor | None = None,
 ) -> int:
     """In-place GPU triangle erosion inside fixed-address NeDO tensors (0 CUDA Graph recaptures).
 
+    `tear_threshold` may be a scalar float or a 1D (F,) GPU tensor (setting 1e9 for non-eroding sources).
     Returns number of newly eroded triangles on this frame.
     """
-    if tear_threshold <= 1.0 or len(faces_t) == 0:
+    if len(faces_t) == 0:
+        return 0
+    if not isinstance(tear_threshold, torch.Tensor) and tear_threshold <= 1.0:
         return 0
 
     p0 = positions[faces_t[:, 0]]
@@ -254,11 +257,13 @@ def gpu_has_overstretched_edge(
     positions: torch.Tensor,
     rest: torch.Tensor,
     faces_t: torch.Tensor,
-    tear_threshold: float,
+    tear_threshold: float | torch.Tensor,
     tear_weights: torch.Tensor | None = None,
 ) -> bool:
     """Fast 0.05 ms GPU gate for Dynamic Edge Split mode (skips CPU round-trip when intact)."""
-    if tear_threshold <= 1.0 or len(faces_t) == 0:
+    if len(faces_t) == 0:
+        return False
+    if not isinstance(tear_threshold, torch.Tensor) and tear_threshold <= 1.0:
         return False
     p0, p1, p2 = positions[faces_t[:, 0]], positions[faces_t[:, 1]], positions[faces_t[:, 2]]
     r0, r1, r2 = rest[faces_t[:, 0]], rest[faces_t[:, 1]], rest[faces_t[:, 2]]
@@ -293,18 +298,20 @@ def split_overstretched_cloth(
     tear_threshold: float,
     max_splits: int = 8,
     tear_weights: np.ndarray | None = None,
+    source_thresholds: list[float] | None = None,
 ) -> tuple[bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[int], list[int], list[tuple[int, int]]]:
     """Inspect cloth edges and split up to `max_splits` vertices where stretch > tear_threshold.
 
     Args:
         protected: (V,) bool mask of vertices that must not be split (pinned | attached).
+        source_thresholds: Optional per-cloth-source thresholds (use 1e9 for non-splitting sources).
 
     Returns:
         (changed, rest, positions, velocity, faces, pinned, cloth_counts, cloth_face_counts, extra_vt_pairs)
         where `extra_vt_pairs` is a list of (vertex_id, face_id) pairs across newly opened cracks
         to exclude from immediate self-collision.
     """
-    if tear_threshold <= 1.0 or len(faces) == 0:
+    if len(faces) == 0 or (source_thresholds is None and tear_threshold <= 1.0):
         return False, rest, positions, velocity, faces, pinned, cloth_counts, cloth_face_counts, [], None
 
     # Build unique undirected edges from faces
@@ -324,12 +331,23 @@ def split_overstretched_cloth(
     ratios = np.zeros_like(rest_len)
     ratios[valid] = curr_len[valid] / rest_len[valid]
 
+    if source_thresholds is not None and len(source_thresholds) == len(cloth_counts):
+        v_th = np.empty(len(rest), dtype=np.float32)
+        cur = 0
+        for si, cnt in enumerate(cloth_counts):
+            th_i = float(source_thresholds[si])
+            v_th[cur:cur + cnt] = th_i if th_i > 1.0 else 1e9
+            cur += cnt
+        edge_base_th = np.minimum(v_th[edges[:, 0]], v_th[edges[:, 1]])
+    else:
+        edge_base_th = float(tear_threshold)
+
     if tear_weights is not None and len(tear_weights) == len(rest):
         edge_w = 0.5 * (tear_weights[edges[:, 0]] + tear_weights[edges[:, 1]])
-        edge_thresh = np.maximum(1.01, tear_threshold * np.clip(edge_w, 0.05, 100.0))
+        edge_thresh = np.maximum(1.01, edge_base_th * np.clip(edge_w, 0.05, 100.0))
         over = np.nonzero(ratios > edge_thresh)[0]
     else:
-        over = np.nonzero(ratios > tear_threshold)[0]
+        over = np.nonzero(ratios > edge_base_th)[0]
     if len(over) == 0:
         return False, rest, positions, velocity, faces, pinned, cloth_counts, cloth_face_counts, [], None
 
