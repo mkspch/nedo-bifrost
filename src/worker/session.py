@@ -102,6 +102,10 @@ class SubSolverState:
     erode_rest_edge_lens: torch.Tensor | None = None
     erode_face_active: torch.Tensor | None = None
     erode_hinge_faces: torch.Tensor | None = None
+    # Pre-Split Seams true dimensionless edge-strain snap buffers (0 CUDA Graph recaptures)
+    presplit_bond_faces: torch.Tensor | None = None
+    presplit_bond_thresholds: torch.Tensor | None = None
+    presplit_bond_offset: int = 0
     init_pinned_np: np.ndarray | None = None
     curr_pinned_np: np.ndarray | None = None
     cloth_material: Material | None = None
@@ -883,8 +887,24 @@ class SimulationSession:
                     if dom.solver.iteration_graph is not None:
                         dom.solver.iteration_graph.resident = None
             elif dom.tear_mode == "Pre-Split Seams":
-                # Handled natively inside BreakableStitchEnergy.update_broken() on GPU (0 recaptures!)
-                pass
+                # True dimensionless edge-stretch snapping on GPU (resolution- & material-agnostic, 0 recaptures!)
+                if (
+                    isinstance(dom.solver.energy, BreakableStitchEnergy)
+                    and dom.presplit_bond_faces is not None
+                    and dom.presplit_bond_thresholds is not None
+                    and dom.erode_faces_t is not None
+                    and dom.erode_rest_edge_lens is not None
+                ):
+                    n_snap = dom.solver.energy.update_broken_by_strain(
+                        dom.state.positions[:n_cloth_curr],
+                        dom.erode_faces_t,
+                        dom.erode_rest_edge_lens,
+                        dom.presplit_bond_faces,
+                        dom.presplit_bond_thresholds,
+                        bond_offset=dom.presplit_bond_offset,
+                    )
+                    if n_snap > 0:
+                        dom.torn = True
             else:
                 # Dynamic Edge Split (CUDA Graph stays ON for all non-tearing frames via 0.05 ms GPU gate)
                 tear_w = self._gather_tear_weights(dom, n_cloth_curr, extra_arrays)
@@ -1526,6 +1546,9 @@ def _build_hybrid_domain(
         erode_rest_edge_lens=erode_rest_edge_lens,
         erode_face_active=erode_face_active,
         erode_hinge_faces=erode_hinge_faces,
+        presplit_bond_faces=presplit_bond_faces_t,
+        presplit_bond_thresholds=presplit_bond_thresh_t,
+        presplit_bond_offset=presplit_bond_offset,
         init_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
         curr_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
         cloth_material=cloth_mat,
@@ -1590,6 +1613,9 @@ def _build_cloth_domain(
 
     # Mode 2 (Pre-Split Seams): un-weld tearable cloth vertices on frame 1 & add breakable weld bonds (0 recaptures!)
     presplit_active = False
+    presplit_bond_faces_np = None
+    presplit_bond_thresh_np = None
+    presplit_bond_offset = 0
     if enable_tearing and tear_mode == "Pre-Split Seams" and len(sources_meta) == 1 and len(faces_np) > 0:
         n_orig = len(pos_np)
         # Mark pinned & attached vertices as welded so constraints bind cleanly
@@ -1628,14 +1654,20 @@ def _build_cloth_domain(
             asp["local_vertex_ids"] = asp["vertex_ids"].copy()
             asp["src_num_verts"] = len(pos_np)
         if len(ps["stitch_indices"]) > 0:
+            # Count existing stitch rows so presplit_bond_offset indexes cleanly into BreakableStitchEnergy
+            presplit_bond_offset = sum(len(sp.get("indices", [])) for sp in stitch_specs if sp.get("indices") is not None)
+            k_edge = float(sources_meta[0].get("material", {}).get("k_edge", 20.0))
+            weld_k = max(200.0, k_edge * 15.0)
             stitch_specs.append({
                 "indices": ps["stitch_indices"],
                 "ratios": ps["stitch_ratios"],
-                "stiffness": 250.0,
+                "stiffness": weld_k,
                 "break_distances": ps["stitch_break_distances"],
                 "weight_key": "",
                 "weights": None,
             })
+            presplit_bond_faces_np = ps["bond_faces"]
+            presplit_bond_thresh_np = ps["bond_thresholds"]
         if ps["mass_weights"] is not None:
             arrays = dict(arrays)
             arrays["cloth_0_mass_weights"] = ps["mass_weights"]
@@ -1710,18 +1742,30 @@ def _build_cloth_domain(
     erode_rest_edge_lens = None
     erode_face_active = None
     erode_hinge_faces = None
-    if enable_tearing and tear_mode == "Triangle Erosion" and len(faces_np) > 0:
-        init_face_area = solver.model.face_area.clone()
-        init_bending_weight = solver.model.bending_weight.clone()
+    if enable_tearing and tear_mode in ("Triangle Erosion", "Pre-Split Seams") and len(faces_np) > 0:
         erode_faces_t = faces_t
         erode_rest_edge_lens = torch.stack([
             torch.linalg.norm(rest_t[faces_t[:, 1]] - rest_t[faces_t[:, 0]], dim=-1),
             torch.linalg.norm(rest_t[faces_t[:, 2]] - rest_t[faces_t[:, 1]], dim=-1),
             torch.linalg.norm(rest_t[faces_t[:, 0]] - rest_t[faces_t[:, 2]], dim=-1),
         ], dim=-1)
-        erode_face_active = torch.ones(len(faces_np), dtype=torch.bool, device=device)
-        bi_np = solver.model.bending_indices.detach().cpu().numpy()
-        erode_hinge_faces = torch.as_tensor(build_hinge_face_map(faces_np, bi_np), dtype=torch.long, device=device)
+        if tear_mode == "Triangle Erosion":
+            init_face_area = solver.model.face_area.clone()
+            init_bending_weight = solver.model.bending_weight.clone()
+            erode_face_active = torch.ones(len(faces_np), dtype=torch.bool, device=device)
+            bi_np = solver.model.bending_indices.detach().cpu().numpy()
+            erode_hinge_faces = torch.as_tensor(build_hinge_face_map(faces_np, bi_np), dtype=torch.long, device=device)
+
+    presplit_bond_faces_t = (
+        torch.as_tensor(presplit_bond_faces_np, dtype=torch.long, device=device)
+        if presplit_bond_faces_np is not None and len(presplit_bond_faces_np) > 0
+        else None
+    )
+    presplit_bond_thresh_t = (
+        torch.as_tensor(presplit_bond_thresh_np, dtype=torch.float32, device=device)
+        if presplit_bond_thresh_np is not None and len(presplit_bond_thresh_np) > 0
+        else None
+    )
 
     source_start_frames: list[tuple[int, int, int]] = []
     for i, src in enumerate(sources_meta):
@@ -1759,6 +1803,9 @@ def _build_cloth_domain(
         erode_rest_edge_lens=erode_rest_edge_lens,
         erode_face_active=erode_face_active,
         erode_hinge_faces=erode_hinge_faces,
+        presplit_bond_faces=presplit_bond_faces_t,
+        presplit_bond_thresholds=presplit_bond_thresh_t,
+        presplit_bond_offset=presplit_bond_offset,
         init_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
         curr_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
         cloth_material=material,

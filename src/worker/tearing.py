@@ -203,7 +203,9 @@ def build_presplit_tear_mesh(
     bond_pairs: set[tuple[int, int]] = set()
     stitch_idx_list: list[list[int]] = []
     stitch_brk_list: list[float] = []
-    stretch_factor = max(0.02, float(tear_threshold) - 1.0)
+    bond_faces_list: list[list[int]] = []
+    bond_thresh_list: list[float] = []
+    stretch_factor = max(0.01, float(tear_threshold) - 1.0)
 
     for (u, v), fl in edge_to_faces.items():
         if len(fl) < 2:
@@ -220,8 +222,11 @@ def build_presplit_tear_mesh(
             bond_pairs.add(pair)
             stitch_idx_list.append([pair[0], pair[1], pair[1]])
             tw = float(np.clip(tear_weights_np[orig_v], 0.05, 100.0)) if (tear_weights_np is not None and len(tear_weights_np) == n_orig) else 1.0
-            # Resolution-independent break gap directly proportional to (tear_stretch - 1.0)
-            brk_m = max(1e-5, float(v_avg_edge[orig_v]) * stretch_factor * 0.08 * tw)
+            # Primary trigger: true dimensionless triangle edge stretch ratio (> tear_threshold * tw)
+            bond_faces_list.append([f0, f1])
+            bond_thresh_list.append(max(1.01, float(tear_threshold) * tw))
+            # Secondary safety trigger: weld gap itself exceeds 0.5 * local_edge * (tear_stretch - 1)
+            brk_m = max(1e-5, float(v_avg_edge[orig_v]) * stretch_factor * 0.5 * tw)
             stitch_brk_list.append(brk_m)
 
     orig_ids_arr = np.asarray(new_orig_id, dtype=np.int64)
@@ -235,6 +240,8 @@ def build_presplit_tear_mesh(
         "stitch_indices": np.asarray(stitch_idx_list, dtype=np.int64) if stitch_idx_list else np.empty((0, 3), dtype=np.int64),
         "stitch_ratios": np.zeros(len(stitch_idx_list), dtype=np.float32),
         "stitch_break_distances": np.asarray(stitch_brk_list, dtype=np.float32),
+        "bond_faces": np.asarray(bond_faces_list, dtype=np.int64) if bond_faces_list else np.empty((0, 2), dtype=np.int64),
+        "bond_thresholds": np.asarray(bond_thresh_list, dtype=np.float32),
         "mass_weights": mass_w_np[orig_ids_arr] if (mass_w_np is not None and len(mass_w_np) == n_orig) else None,
         "stretch_weights": stretch_w_np[orig_ids_arr] if (stretch_w_np is not None and len(stretch_w_np) == n_orig) else None,
         "bend_weights": bend_w_np[orig_ids_arr] if (bend_w_np is not None and len(bend_w_np) == n_orig) else None,

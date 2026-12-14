@@ -180,6 +180,36 @@ class BreakableStitchEnergy(StitchEnergy):
             self.active_weights[snap] = 0.0
         return n_snapped
 
+    @torch.no_grad()
+    def update_broken_by_strain(
+        self,
+        positions: torch.Tensor,
+        faces_t: torch.Tensor,
+        rest_edge_lens: torch.Tensor,
+        bond_faces: torch.Tensor,
+        bond_thresholds: torch.Tensor,
+        bond_offset: int = 0,
+    ) -> int:
+        """Snap Pre-Split Seams weld bonds directly from true dimensionless triangle edge stretch."""
+        n_b = len(bond_faces)
+        if n_b == 0 or len(self.active_weights) < bond_offset + n_b:
+            return 0
+        p0, p1, p2 = positions[faces_t[:, 0]], positions[faces_t[:, 1]], positions[faces_t[:, 2]]
+        curr_lens = torch.stack([
+            torch.linalg.norm(p1 - p0, dim=-1),
+            torch.linalg.norm(p2 - p1, dim=-1),
+            torch.linalg.norm(p0 - p2, dim=-1),
+        ], dim=-1)
+        face_max_strain = (curr_lens / torch.clamp(rest_edge_lens, min=1e-6)).max(dim=-1).values
+        bond_strain = torch.maximum(face_max_strain[bond_faces[:, 0]], face_max_strain[bond_faces[:, 1]])
+        sl = slice(bond_offset, bond_offset + n_b)
+        snap = (self._intact_mask[sl] > 0.0) & (bond_strain > bond_thresholds)
+        n_snapped = int(snap.sum().item())
+        if n_snapped > 0:
+            self._intact_mask[sl][snap] = 0.0
+            self.active_weights[sl][snap] = 0.0
+        return n_snapped
+
     def _constraints(self, candidate, x_prev, values, gradient):
         if len(self.attachment_ids) and self.targets is None:
             raise ValueError("body attachment targets must be set before evaluation")
