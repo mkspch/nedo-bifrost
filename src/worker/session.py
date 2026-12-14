@@ -36,7 +36,13 @@ from nedo.state import Control, State
 from .body_query import make_body_query
 from .constraints import BreakableStitchEnergy, CompiledConstraints, compile_constraints, compute_attachment_targets
 from .influences import BifrostNeDOSolver
-from .tearing import split_overstretched_cloth
+from .tearing import (
+    build_hinge_face_map,
+    build_presplit_tear_mesh,
+    gpu_erode_overstretched_faces,
+    gpu_has_overstretched_edge,
+    split_overstretched_cloth,
+)
 
 
 class NetworkCache:
@@ -79,14 +85,33 @@ class SubSolverState:
     custom_attach_prev_m: torch.Tensor = field(default_factory=lambda: torch.empty((0, 3), dtype=torch.float32))
     cloth_counts: list[int] = field(default_factory=list)
     tet_counts: list[int] = field(default_factory=list)
-    # Dynamic cloth tearing state (only used when enable_tearing=True)
+    # Cloth tearing state (only used when enable_tearing=True)
     enable_tearing: bool = False
+    tear_mode: str = "Triangle Erosion"
     tear_threshold: float = 1.35
+    has_erosion: bool = False
+    has_presplit: bool = False
+    has_dynamic_split: bool = False
+    erode_face_thresholds: torch.Tensor | None = None
+    dynamic_split_source_thresholds: list[float] | None = None
     torn: bool = False
     init_faces_np: np.ndarray | None = None
     curr_faces_np: np.ndarray | None = None
     init_cloth_counts: list[int] = field(default_factory=list)
+    init_cloth_face_counts: list[int] = field(default_factory=list)
     cloth_face_counts: list[int] = field(default_factory=list)
+    # GPU-masked Triangle Erosion buffers (fixed-address, 0 CUDA Graph recaptures)
+    init_face_area: torch.Tensor | None = None
+    init_bending_weight: torch.Tensor | None = None
+    erode_faces_t: torch.Tensor | None = None
+    erode_rest_edge_lens: torch.Tensor | None = None
+    erode_face_active: torch.Tensor | None = None
+    erode_hinge_faces: torch.Tensor | None = None
+    # Pre-Split Seams directional seam-normal strain snap buffers (0 CUDA Graph recaptures)
+    presplit_bond_faces: torch.Tensor | None = None
+    presplit_bond_thresholds: torch.Tensor | None = None
+    presplit_rest_centroid_dist: torch.Tensor | None = None
+    presplit_bond_offset: int = 0
     init_pinned_np: np.ndarray | None = None
     curr_pinned_np: np.ndarray | None = None
     cloth_material: Material | None = None
@@ -420,11 +445,9 @@ class SimulationSession:
             pin_indices_t = merged_pinned.nonzero().flatten()
 
             old_energy = dom.solver.energy
-            from dataclasses import replace as _dc_replace2
-            tear_solver_cfg = _dc_replace2(dom.solver_cfg, cuda_graph=False)
             solver = BifrostNeDOSolver(
                 model, dom.network, dom.body_faces_t,
-                config=tear_solver_cfg,
+                config=dom.solver_cfg,
                 prescribe_pins=compiled.prescribe_pins,
                 body_query=dom.solver.body_query,
                 pin_indices=pin_indices_t,
@@ -492,11 +515,9 @@ class SimulationSession:
                 ee_ex = torch.cat((ea * ne + eb, eb * ne + ea))
                 model.edge_edge_filter = torch.cat((model.edge_edge_filter, ee_ex)).unique(sorted=True)
         old_energy = dom.solver.energy
-        from dataclasses import replace as _dc_replace2
-        tear_solver_cfg = _dc_replace2(dom.solver_cfg, cuda_graph=False) if dom.enable_tearing else dom.solver_cfg
         solver = BifrostNeDOSolver(
             model, dom.network, dom.body_faces_t,
-            config=tear_solver_cfg,
+            config=dom.solver_cfg,
             prescribe_pins=compiled.prescribe_pins,
             body_query=dom.solver.body_query,
             pin_indices=pin_indices_t,
@@ -557,7 +578,25 @@ class SimulationSession:
                 dom.constraints.stitch_indices = dom.init_stitch_indices.clone()
             if dom.init_attachment_ids is not None:
                 dom.constraints.attachment_ids = dom.init_attachment_ids.clone()
-            if dom.enable_tearing and dom.torn and dom.init_faces_np is not None:
+            if dom.enable_tearing and (dom.has_erosion or dom.has_presplit) and not (dom.has_dynamic_split and dom.torn):
+                # Instant GPU reset for Triangle Erosion & Pre-Split Seams (zero topology rebuild)
+                if dom.has_erosion and dom.erode_face_active is not None:
+                    dom.erode_face_active.fill_(True)
+                    if dom.init_face_area is not None:
+                        dom.solver.model.face_area[:len(dom.init_face_area)].copy_(dom.init_face_area)
+                    if dom.init_bending_weight is not None:
+                        dom.solver.model.bending_weight[:len(dom.init_bending_weight)].copy_(dom.init_bending_weight)
+                    if dom.init_faces_np is not None:
+                        dom.curr_faces_np = dom.init_faces_np.copy()
+                    if dom.init_cloth_face_counts:
+                        dom.cloth_face_counts = list(dom.init_cloth_face_counts)
+                dom.state = State(
+                    positions=dom.init_positions_m.clone(),
+                    velocity=dom.init_velocity_m.clone(),
+                )
+                dom.solver.iteration_graph = None
+                dom.torn = False
+            elif dom.enable_tearing and dom.torn and dom.init_faces_np is not None:
                 n_init_c = sum(dom.init_cloth_counts) if dom.init_cloth_counts else len(dom.init_positions_m)
                 self._rebuild_cloth_topology(
                     dom,
@@ -809,31 +848,104 @@ class SimulationSession:
         if not has_breakable and isinstance(dom.solver.energy, BreakableStitchEnergy):
             dom.solver.energy.update_broken(dom.state.positions)
 
-        # Check dynamic edge-splitting cloth tearing (cloth or hybrid domain)
+        # Check cloth tearing once per animation frame (cloth or hybrid domain, independent per-source modes)
         if dom.enable_tearing and dom.kind in ("cloth", "hybrid") and dom.curr_faces_np is not None:
             n_cloth_curr = sum(dom.cloth_counts) if dom.cloth_counts else len(dom.state.positions)
-            curr_pin = dom.curr_pinned_np if dom.curr_pinned_np is not None else np.zeros(n_cloth_curr, dtype=bool)
-            protected = curr_pin.copy()
-            if len(dom.constraints.attachment_ids) > 0:
-                att_ids_np = dom.constraints.attachment_ids.detach().cpu().numpy()
-                att_ids_np = att_ids_np[(att_ids_np >= 0) & (att_ids_np < len(protected))]
-                protected[att_ids_np] = True
-            tear_w = self._gather_tear_weights(dom, n_cloth_curr, extra_arrays)
-            changed, n_rest, n_pos, n_vel, n_faces, n_pin, n_counts, _, _, old_to_new = split_overstretched_cloth(
-                dom.rest_positions_m[:n_cloth_curr].detach().cpu().numpy(),
-                dom.state.positions[:n_cloth_curr].detach().cpu().numpy(),
-                dom.state.velocity[:n_cloth_curr].detach().cpu().numpy(),
-                dom.curr_faces_np,
-                curr_pin,
-                protected,
-                dom.cloth_counts or dom.vertex_counts,
-                dom.cloth_face_counts,
-                dom.tear_threshold,
-                tear_weights=tear_w,
-            )
-            if changed:
-                dom.torn = True
-                self._rebuild_cloth_topology(dom, n_rest, n_pos, n_vel, n_faces, n_pin, n_counts, old_to_new=old_to_new)
+            if dom.has_erosion and dom.erode_faces_t is not None and dom.erode_face_active is not None:
+                tear_w_np = self._gather_tear_weights(dom, n_cloth_curr, extra_arrays)
+                tear_w_t = torch.as_tensor(tear_w_np, dtype=torch.float32, device=self.device) if tear_w_np is not None else None
+                prot_t = dom.solver.model.pinned[:n_cloth_curr].clone()
+                if len(dom.constraints.attachment_ids) > 0:
+                    aids = dom.constraints.attachment_ids
+                    valid_a = aids[(aids >= 0) & (aids < n_cloth_curr)]
+                    if len(valid_a) > 0:
+                        prot_t[valid_a] = True
+                n_eroded = gpu_erode_overstretched_faces(
+                    dom.state.positions[:n_cloth_curr],
+                    dom.erode_rest_edge_lens,
+                    dom.erode_faces_t,
+                    dom.erode_face_active,
+                    dom.solver.model.face_area[:len(dom.erode_faces_t)],
+                    dom.solver.model.bending_weight[:len(dom.erode_hinge_faces)] if dom.erode_hinge_faces is not None else dom.solver.model.bending_weight,
+                    dom.erode_hinge_faces if dom.erode_hinge_faces is not None else torch.empty((0, 2), dtype=torch.long, device=self.device),
+                    dom.erode_face_thresholds if dom.erode_face_thresholds is not None else dom.tear_threshold,
+                    tear_weights=tear_w_t,
+                    protected_verts=prot_t,
+                )
+                if n_eroded > 0:
+                    dom.torn = True
+                    active_np = dom.erode_face_active.detach().cpu().numpy()
+                    dom.curr_faces_np = dom.init_faces_np[active_np]
+                    if dom.init_cloth_face_counts:
+                        new_fc: list[int] = []
+                        f_cur = 0
+                        for cnt in dom.init_cloth_face_counts:
+                            new_fc.append(int(active_np[f_cur:f_cur + cnt].sum()))
+                            f_cur += cnt
+                        dom.cloth_face_counts = new_fc
+                    if dom.solver.iteration_graph is not None:
+                        dom.solver.iteration_graph.resident = None
+            if dom.has_presplit:
+                # Directional centroid-to-centroid seam-normal strain snapping (0 recaptures, 0 confetti!)
+                if (
+                    isinstance(dom.solver.energy, BreakableStitchEnergy)
+                    and dom.presplit_bond_faces is not None
+                    and dom.presplit_bond_thresholds is not None
+                    and dom.presplit_rest_centroid_dist is not None
+                    and dom.erode_faces_t is not None
+                ):
+                    n_snap = dom.solver.energy.update_broken_by_strain(
+                        dom.state.positions[:n_cloth_curr],
+                        dom.erode_faces_t,
+                        dom.presplit_rest_centroid_dist,
+                        dom.presplit_bond_faces,
+                        dom.presplit_bond_thresholds,
+                        bond_offset=dom.presplit_bond_offset,
+                    )
+                    if n_snap > 0:
+                        dom.torn = True
+            if dom.has_dynamic_split:
+                # Dynamic Edge Split (CUDA Graph stays ON for all non-tearing frames via 0.05 ms GPU gate)
+                tear_w = self._gather_tear_weights(dom, n_cloth_curr, extra_arrays)
+                tear_w_t = torch.as_tensor(tear_w, dtype=torch.float32, device=self.device) if tear_w is not None else None
+                faces_chk_t = torch.as_tensor(dom.curr_faces_np, dtype=torch.long, device=self.device)
+                gate_th: float | torch.Tensor = dom.tear_threshold
+                if dom.dynamic_split_source_thresholds and dom.cloth_face_counts and sum(dom.cloth_face_counts) == len(faces_chk_t):
+                    f_th_list = []
+                    for si, cnt in enumerate(dom.cloth_face_counts):
+                        th_i = float(dom.dynamic_split_source_thresholds[si]) if si < len(dom.dynamic_split_source_thresholds) else 1e9
+                        f_th_list.append(np.full(cnt, th_i if th_i > 1.0 else 1e9, dtype=np.float32))
+                    gate_th = torch.as_tensor(np.concatenate(f_th_list), dtype=torch.float32, device=self.device)
+                if gpu_has_overstretched_edge(
+                    dom.state.positions[:n_cloth_curr],
+                    dom.rest_positions_m[:n_cloth_curr],
+                    faces_chk_t,
+                    gate_th,
+                    tear_weights=tear_w_t,
+                ):
+                    curr_pin = dom.curr_pinned_np if dom.curr_pinned_np is not None else np.zeros(n_cloth_curr, dtype=bool)
+                    protected = curr_pin.copy()
+                    if len(dom.constraints.attachment_ids) > 0:
+                        att_ids_np = dom.constraints.attachment_ids.detach().cpu().numpy()
+                        att_ids_np = att_ids_np[(att_ids_np >= 0) & (att_ids_np < len(protected))]
+                        protected[att_ids_np] = True
+                    changed, n_rest, n_pos, n_vel, n_faces, n_pin, n_counts, _, _, old_to_new = split_overstretched_cloth(
+                        dom.rest_positions_m[:n_cloth_curr].detach().cpu().numpy(),
+                        dom.state.positions[:n_cloth_curr].detach().cpu().numpy(),
+                        dom.state.velocity[:n_cloth_curr].detach().cpu().numpy(),
+                        dom.curr_faces_np,
+                        curr_pin,
+                        protected,
+                        dom.cloth_counts or dom.vertex_counts,
+                        dom.cloth_face_counts,
+                        dom.tear_threshold,
+                        max_splits=24,
+                        tear_weights=tear_w,
+                        source_thresholds=dom.dynamic_split_source_thresholds,
+                    )
+                    if changed:
+                        dom.torn = True
+                        self._rebuild_cloth_topology(dom, n_rest, n_pos, n_vel, n_faces, n_pin, n_counts, old_to_new=old_to_new)
 
         return {k: float(v) for k, v in terms.items()} if terms else {}
 
@@ -1167,6 +1279,293 @@ def _apply_per_cloth_materials(
         cloth_model.bending_weight.mul_(h_scale)
 
 
+def _apply_presplit_to_cloth_sources(
+    sources_meta: list[dict[str, Any]],
+    rest_list: list[np.ndarray],
+    pos_list: list[np.ndarray],
+    vel_list: list[np.ndarray],
+    face_list: list[np.ndarray],
+    offsets: list[int],
+    pin_lists: list[np.ndarray],
+    attach_specs: list[dict[str, Any]],
+    stitch_specs: list[dict[str, Any]],
+    glue_specs: list[dict[str, Any]],
+    arrays: dict[str, np.ndarray],
+) -> tuple[
+    list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray],
+    list[int], list[int],
+    list[np.ndarray], dict[str, np.ndarray],
+    bool, np.ndarray | None, np.ndarray | None, int,
+]:
+    """Pre-split any cloth sources with `enable_tearing=True` and `tear_mode=='Pre-Split Seams'`.
+
+    Works uniformly for single-cloth, multi-cloth, and hybrid (cloth+tet) domains, and remaps
+    all cloth constraints (`pin_lists`, `attach_specs`, `stitch_specs`, `glue_specs`) + per-source
+    weight maps onto the post-split vertex layout.
+    """
+    any_presplit = any(
+        bool(s.get("enable_tearing", False)) and str(s.get("tear_mode", "Triangle Erosion")) == "Pre-Split Seams"
+        for s in sources_meta
+    )
+    vertex_counts = [len(p) for p in pos_list]
+    if not any_presplit or not pos_list:
+        return (
+            rest_list, pos_list, vel_list, face_list,
+            vertex_counts, offsets,
+            pin_lists, arrays,
+            False, None, None, 0,
+        )
+
+    n_total_orig = sum(vertex_counts)
+    # Mark all vertices referenced by user pin/attach/stitch constraints as welded so they map 1:1
+    global_welded = np.zeros(n_total_orig, dtype=bool)
+    for pl in pin_lists:
+        v = pl[(pl >= 0) & (pl < n_total_orig)]
+        global_welded[v] = True
+    for asp in attach_specs:
+        v = asp["vertex_ids"]
+        v = v[(v >= 0) & (v < n_total_orig)]
+        global_welded[v] = True
+    for sp in stitch_specs:
+        idx = sp.get("indices")
+        if idx is not None and len(idx) > 0:
+            v = np.asarray(idx, dtype=np.int64).ravel()
+            v = v[(v >= 0) & (v < n_total_orig)]
+            global_welded[v] = True
+
+    new_rest_list: list[np.ndarray] = []
+    new_pos_list: list[np.ndarray] = []
+    new_vel_list: list[np.ndarray] = []
+    new_face_list: list[np.ndarray] = []
+    new_counts: list[int] = []
+    new_offsets: list[int] = []
+    orig_to_new = np.zeros(n_total_orig, dtype=np.int64)
+    arrays_out = dict(arrays)
+
+    # Collect per-source presplit weld specs to append AFTER user stitch_specs
+    presplit_stitch_specs: list[dict[str, Any]] = []
+    bond_faces_chunks: list[np.ndarray] = []
+    bond_thresh_chunks: list[np.ndarray] = []
+
+    running_voff = 0
+    running_foff = 0
+    presplit_active = False
+
+    for i, src in enumerate(sources_meta):
+        old_off = offsets[i]
+        nv = len(pos_list[i])
+        local_faces = face_list[i] - old_off
+        nf = len(local_faces)
+        is_ps = bool(src.get("enable_tearing", False)) and str(src.get("tear_mode", "Triangle Erosion")) == "Pre-Split Seams"
+
+        if is_ps and nf > 0:
+            base_pin_i = global_welded[old_off:old_off + nv]
+            tear_th_i = float(src.get("tear_threshold", 1.35))
+            ps = build_presplit_tear_mesh(
+                rest_list[i], pos_list[i], vel_list[i], local_faces, base_pin_i, tear_th_i,
+                tear_weights_np=arrays_out.get(f"cloth_{i}_tear_weights"),
+                mass_w_np=arrays_out.get(f"cloth_{i}_mass_weights"),
+                stretch_w_np=arrays_out.get(f"cloth_{i}_stretch_weights"),
+                bend_w_np=arrays_out.get(f"cloth_{i}_bend_weights"),
+            )
+            orig_ids = ps["orig_ids"]
+            local_map = np.zeros(nv, dtype=np.int64)
+            for ni, oi in enumerate(orig_ids):
+                local_map[int(oi)] = running_voff + ni
+            orig_to_new[old_off:old_off + nv] = local_map
+
+            new_rest_list.append(ps["rest"])
+            new_pos_list.append(ps["positions"])
+            new_vel_list.append(ps["velocity"])
+            new_face_list.append(ps["faces"] + running_voff)
+            new_counts.append(len(ps["positions"]))
+            new_offsets.append(running_voff)
+
+            if len(ps["stitch_indices"]) > 0:
+                k_edge = float(src.get("material", {}).get("k_edge", 20.0))
+                weld_k = max(200.0, k_edge * 15.0)
+                presplit_stitch_specs.append({
+                    "indices": ps["stitch_indices"] + running_voff,
+                    "ratios": ps["stitch_ratios"],
+                    "stiffness": weld_k,
+                    "break_distances": ps["stitch_break_distances"],
+                    "weight_key": "",
+                    "weights": None,
+                })
+                bond_faces_chunks.append(ps["bond_faces"] + running_foff)
+                bond_thresh_chunks.append(ps["bond_thresholds"])
+            if ps["mass_weights"] is not None:
+                arrays_out[f"cloth_{i}_mass_weights"] = ps["mass_weights"]
+            if ps["stretch_weights"] is not None:
+                arrays_out[f"cloth_{i}_stretch_weights"] = ps["stretch_weights"]
+            if ps["bend_weights"] is not None:
+                arrays_out[f"cloth_{i}_bend_weights"] = ps["bend_weights"]
+
+            running_voff += len(ps["positions"])
+            running_foff += nf
+            presplit_active = True
+        else:
+            orig_to_new[old_off:old_off + nv] = np.arange(running_voff, running_voff + nv, dtype=np.int64)
+            new_rest_list.append(rest_list[i])
+            new_pos_list.append(pos_list[i])
+            new_vel_list.append(vel_list[i])
+            new_face_list.append(local_faces + running_voff)
+            new_counts.append(nv)
+            new_offsets.append(running_voff)
+            running_voff += nv
+            running_foff += nf
+
+    # Remap all user cloth constraints through the unified orig_to_new mapping
+    new_pin_lists = [orig_to_new[pl[(pl >= 0) & (pl < n_total_orig)]] for pl in pin_lists]
+    for asp in attach_specs:
+        v = asp["vertex_ids"]
+        valid = (v >= 0) & (v < n_total_orig)
+        mapped = orig_to_new[v[valid]]
+        asp["vertex_ids"] = mapped
+        # Update local_vertex_ids relative to its source if single-source or keep global-safe
+        asp["local_vertex_ids"] = mapped.copy()
+        asp["src_num_verts"] = running_voff
+    for sp in stitch_specs:
+        idx = sp.get("indices")
+        if idx is not None and len(idx) > 0:
+            arr = np.asarray(idx, dtype=np.int64)
+            clamped = np.clip(arr, 0, max(n_total_orig - 1, 0))
+            sp["indices"] = orig_to_new[clamped]
+    for gs in glue_specs:
+        sa = gs.get("source_index_a")
+        sb = gs.get("source_index_b")
+        if sa is not None and 0 <= sa < len(new_pos_list):
+            gs["positions_a"] = new_pos_list[sa]
+            gs["offset_a"] = new_offsets[sa]
+        if sb is not None and 0 <= sb < len(new_pos_list):
+            gs["positions_b"] = new_pos_list[sb]
+            gs["offset_b"] = new_offsets[sb]
+
+    # Count existing user stitch rows (each row is 3 vertex indices) before appending presplit welds
+    presplit_bond_offset = 0
+    for sp in stitch_specs:
+        idx = sp.get("indices")
+        if idx is not None and len(idx) > 0:
+            arr = np.asarray(idx, dtype=np.int64)
+            presplit_bond_offset += (len(arr) // 3) if arr.ndim == 1 else len(arr)
+
+    stitch_specs.extend(presplit_stitch_specs)
+    bond_faces_np = np.concatenate(bond_faces_chunks, axis=0) if bond_faces_chunks else None
+    bond_thresh_np = np.concatenate(bond_thresh_chunks, axis=0) if bond_thresh_chunks else None
+
+    return (
+        new_rest_list, new_pos_list, new_vel_list, new_face_list,
+        new_counts, new_offsets,
+        new_pin_lists, arrays_out,
+        presplit_active, bond_faces_np, bond_thresh_np, presplit_bond_offset,
+    )
+
+
+def _build_cloth_tearing_buffers(
+    sources_meta: list[dict[str, Any]],
+    face_list: list[np.ndarray],
+    c_faces_np: np.ndarray,
+    c_rest_t: torch.Tensor,
+    solver: BifrostNeDOSolver,
+    presplit_bond_faces_np: np.ndarray | None,
+    presplit_bond_thresh_np: np.ndarray | None,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Allocate per-source tearing metadata and fixed-address GPU buffers for cloth or hybrid domains."""
+    has_erosion = any(
+        bool(s.get("enable_tearing", False)) and str(s.get("tear_mode", "Triangle Erosion")) == "Triangle Erosion"
+        for s in sources_meta
+    )
+    has_presplit = any(
+        bool(s.get("enable_tearing", False)) and str(s.get("tear_mode", "Triangle Erosion")) == "Pre-Split Seams"
+        for s in sources_meta
+    ) and presplit_bond_faces_np is not None and len(presplit_bond_faces_np) > 0
+    has_dynamic_split = any(
+        bool(s.get("enable_tearing", False))
+        and str(s.get("tear_mode", "Triangle Erosion")) not in ("Triangle Erosion", "Pre-Split Seams")
+        for s in sources_meta
+    )
+    enable_tearing = has_erosion or has_presplit or has_dynamic_split
+    tear_mode = str(sources_meta[0].get("tear_mode", "Triangle Erosion")) if sources_meta else "Triangle Erosion"
+    tear_threshold = float(sources_meta[0].get("tear_threshold", 1.35)) if sources_meta else 1.35
+
+    init_face_area = None
+    init_bending_weight = None
+    erode_faces_t = None
+    erode_rest_edge_lens = None
+    erode_face_active = None
+    erode_hinge_faces = None
+    erode_face_thresholds = None
+
+    if (has_erosion or has_presplit) and len(c_faces_np) > 0:
+        n_cf = len(c_faces_np)
+        erode_faces_t = torch.as_tensor(c_faces_np, dtype=torch.long, device=device)
+        erode_rest_edge_lens = torch.stack([
+            torch.linalg.norm(c_rest_t[erode_faces_t[:, 1]] - c_rest_t[erode_faces_t[:, 0]], dim=-1),
+            torch.linalg.norm(c_rest_t[erode_faces_t[:, 2]] - c_rest_t[erode_faces_t[:, 1]], dim=-1),
+            torch.linalg.norm(c_rest_t[erode_faces_t[:, 0]] - c_rest_t[erode_faces_t[:, 2]], dim=-1),
+        ], dim=-1)
+        if has_erosion:
+            init_face_area = solver.model.face_area[:n_cf].clone()
+            init_bending_weight = solver.model.bending_weight.clone()
+            erode_face_active = torch.ones(n_cf, dtype=torch.bool, device=device)
+            bi_np = solver.model.bending_indices.detach().cpu().numpy()
+            erode_hinge_faces = torch.as_tensor(build_hinge_face_map(c_faces_np, bi_np), dtype=torch.long, device=device)
+            f_th_chunks = []
+            for i, s in enumerate(sources_meta):
+                nf_i = len(face_list[i])
+                is_er = bool(s.get("enable_tearing", False)) and str(s.get("tear_mode", "Triangle Erosion")) == "Triangle Erosion"
+                th_i = float(s.get("tear_threshold", 1.35)) if is_er else 1e9
+                f_th_chunks.append(np.full(nf_i, th_i if th_i > 1.0 else 1e9, dtype=np.float32))
+            erode_face_thresholds = torch.as_tensor(np.concatenate(f_th_chunks), dtype=torch.float32, device=device)
+
+    presplit_bond_faces_t = (
+        torch.as_tensor(presplit_bond_faces_np, dtype=torch.long, device=device)
+        if has_presplit
+        else None
+    )
+    presplit_bond_thresh_t = (
+        torch.as_tensor(presplit_bond_thresh_np, dtype=torch.float32, device=device)
+        if has_presplit
+        else None
+    )
+    presplit_rest_cdist_t = None
+    if presplit_bond_faces_t is not None and erode_faces_t is not None and len(erode_faces_t) > 0:
+        rc = (c_rest_t[erode_faces_t[:, 0]] + c_rest_t[erode_faces_t[:, 1]] + c_rest_t[erode_faces_t[:, 2]]) * (1.0 / 3.0)
+        presplit_rest_cdist_t = torch.linalg.norm(
+            rc[presplit_bond_faces_t[:, 1]] - rc[presplit_bond_faces_t[:, 0]], dim=-1
+        )
+
+    dynamic_split_source_thresholds = None
+    if has_dynamic_split:
+        dynamic_split_source_thresholds = [
+            float(s.get("tear_threshold", 1.35))
+            if (bool(s.get("enable_tearing", False)) and str(s.get("tear_mode", "Triangle Erosion")) not in ("Triangle Erosion", "Pre-Split Seams"))
+            else 1e9
+            for s in sources_meta
+        ]
+
+    return {
+        "enable_tearing": enable_tearing,
+        "tear_mode": tear_mode,
+        "tear_threshold": tear_threshold,
+        "has_erosion": has_erosion,
+        "has_presplit": has_presplit,
+        "has_dynamic_split": has_dynamic_split,
+        "erode_face_thresholds": erode_face_thresholds,
+        "dynamic_split_source_thresholds": dynamic_split_source_thresholds,
+        "init_face_area": init_face_area,
+        "init_bending_weight": init_bending_weight,
+        "erode_faces_t": erode_faces_t,
+        "erode_rest_edge_lens": erode_rest_edge_lens,
+        "erode_face_active": erode_face_active,
+        "erode_hinge_faces": erode_hinge_faces,
+        "presplit_bond_faces": presplit_bond_faces_t,
+        "presplit_bond_thresholds": presplit_bond_thresh_t,
+        "presplit_rest_centroid_dist": presplit_rest_cdist_t,
+    }
+
+
 def _build_hybrid_domain(
     cloth_sources_meta, tet_sources_meta, constraints_meta, arrays,
     body_verts_np, body_faces_np, body_verts_t, body_faces_t,
@@ -1263,10 +1662,25 @@ def _build_hybrid_domain(
         friction=float(t_mat_d.get("friction", 0.6)),
     )
 
-    # 4. Collect constraints for both domains, offsetting tet vertex indices by n_cloth
+    # 4. Collect constraints for both domains, applying Pre-Split Seams to cloth before offsetting tet indices
     c_pins, c_att, c_st, c_gl = _collect_domain_constraints(
         "cloth", constraints_meta, arrays, c_pos_list, c_offsets, scene_scale,
     )
+    (
+        c_rest_list, c_pos_list, c_vel_list, c_face_list,
+        cloth_counts, c_offsets,
+        c_pins, arrays,
+        presplit_active, presplit_bond_faces_np, presplit_bond_thresh_np, presplit_bond_offset,
+    ) = _apply_presplit_to_cloth_sources(
+        cloth_sources_meta, c_rest_list, c_pos_list, c_vel_list, c_face_list, c_offsets,
+        c_pins, c_att, c_st, c_gl, arrays,
+    )
+    c_rest_np = np.concatenate(c_rest_list, axis=0)
+    c_pos_np = np.concatenate(c_pos_list, axis=0)
+    c_vel_np = np.concatenate(c_vel_list, axis=0)
+    c_faces_np = np.concatenate(c_face_list, axis=0)
+    n_cloth = len(c_pos_np)
+
     t_offsets_global = [o + n_cloth for o in t_offsets]
     t_pins, t_att, t_st, t_gl = _collect_domain_constraints(
         "tet", constraints_meta, arrays, t_pos_list, t_offsets_global, scene_scale,
@@ -1341,6 +1755,19 @@ def _build_hybrid_domain(
         tet_material=tet_mat,
         graph_edges=merged_graph_edges,
     )
+    if presplit_active:
+        from dataclasses import replace as _dc_replace_psh
+        excl_rad = max(float(physics_cfg.cloth_contact_radius) * 2.5, 0.006)
+        uncapped = _dc_replace_psh(solver_cfg, vt_buffer_size=None, ee_buffer_size=None)
+        rest_pairs = Detector(hybrid_model, uncapped).detect(hybrid_model.rest, excl_rad, capture=False)
+        nf, ne = len(hybrid_model.faces), len(hybrid_model.edges)
+        if len(rest_pairs.vertex_ids) > 0:
+            vt_ex = rest_pairs.vertex_ids.to(torch.int64) * nf + rest_pairs.face_ids.to(torch.int64)
+            hybrid_model.vertex_triangle_filter = torch.cat((hybrid_model.vertex_triangle_filter, vt_ex)).unique(sorted=True)
+        if len(rest_pairs.edge_a) > 0:
+            ea, eb = rest_pairs.edge_a.to(torch.int64), rest_pairs.edge_b.to(torch.int64)
+            ee_ex = torch.minimum(ea, eb) * ne + torch.maximum(ea, eb)
+            hybrid_model.edge_edge_filter = torch.cat((hybrid_model.edge_edge_filter, ee_ex)).unique(sorted=True)
 
     body_q = make_body_query(body_verts_np, body_faces_np, body_faces_t, collider_sign_mode)
     solver = BifrostNeDOSolver(
@@ -1369,13 +1796,11 @@ def _build_hybrid_domain(
             dt=float(solver.model.config.dt),
         )
 
-    enable_tearing = any(bool(s.get("enable_tearing", False)) for s in cloth_sources_meta)
-    tear_threshold = float(cloth_sources_meta[0].get("tear_threshold", 1.35))
     cloth_face_counts = [len(f) for f in c_face_list]
-    if enable_tearing and solver_cfg.cuda_graph:
-        from dataclasses import replace as _dc_replace_h
-        solver_cfg = _dc_replace_h(solver_cfg, cuda_graph=False)
-        object.__setattr__(solver.config, "cuda_graph", False)
+    tb = _build_cloth_tearing_buffers(
+        cloth_sources_meta, c_face_list, c_faces_np, c_rest_t, solver,
+        presplit_bond_faces_np, presplit_bond_thresh_np, device,
+    )
 
     source_start_frames: list[tuple[int, int, int]] = []
     for i, src in enumerate(cloth_sources_meta):
@@ -1407,13 +1832,30 @@ def _build_hybrid_domain(
         ),
         cloth_counts=cloth_counts,
         tet_counts=tet_counts,
-        enable_tearing=enable_tearing,
-        tear_threshold=tear_threshold,
+        enable_tearing=tb["enable_tearing"],
+        tear_mode=tb["tear_mode"],
+        tear_threshold=tb["tear_threshold"],
+        has_erosion=tb["has_erosion"],
+        has_presplit=tb["has_presplit"],
+        has_dynamic_split=tb["has_dynamic_split"],
+        erode_face_thresholds=tb["erode_face_thresholds"],
+        dynamic_split_source_thresholds=tb["dynamic_split_source_thresholds"],
         torn=False,
         init_faces_np=c_faces_np.copy(),
         curr_faces_np=c_faces_np.copy(),
         init_cloth_counts=list(cloth_counts),
+        init_cloth_face_counts=list(cloth_face_counts),
         cloth_face_counts=cloth_face_counts,
+        init_face_area=tb["init_face_area"],
+        init_bending_weight=tb["init_bending_weight"],
+        erode_faces_t=tb["erode_faces_t"],
+        erode_rest_edge_lens=tb["erode_rest_edge_lens"],
+        erode_face_active=tb["erode_face_active"],
+        erode_hinge_faces=tb["erode_hinge_faces"],
+        presplit_bond_faces=tb["presplit_bond_faces"],
+        presplit_bond_thresholds=tb["presplit_bond_thresholds"],
+        presplit_rest_centroid_dist=tb["presplit_rest_centroid_dist"],
+        presplit_bond_offset=presplit_bond_offset,
         init_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
         curr_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
         cloth_material=cloth_mat,
@@ -1472,6 +1914,20 @@ def _build_cloth_domain(
     pin_lists, attach_specs, stitch_specs, glue_specs = _collect_domain_constraints(
         "cloth", constraints_meta, arrays, pos_list, offsets, scene_scale,
     )
+    (
+        rest_list, pos_list, vel_list, face_list,
+        vertex_counts, offsets,
+        pin_lists, arrays,
+        presplit_active, presplit_bond_faces_np, presplit_bond_thresh_np, presplit_bond_offset,
+    ) = _apply_presplit_to_cloth_sources(
+        sources_meta, rest_list, pos_list, vel_list, face_list, offsets,
+        pin_lists, attach_specs, stitch_specs, glue_specs, arrays,
+    )
+    rest_np = np.concatenate(rest_list, axis=0)
+    pos_np = np.concatenate(pos_list, axis=0)
+    vel_np = np.concatenate(vel_list, axis=0)
+    faces_np = np.concatenate(face_list, axis=0)
+
     compiled = compile_constraints(
         len(pos_np), pos_np, body_verts_np, body_faces_np,
         pin_lists, attach_specs, stitch_specs, glue_specs, device,
@@ -1489,6 +1945,19 @@ def _build_cloth_domain(
     )
     builder = ModelBuilder(rest_t, faces_t, pinned=compiled.pinned_mask, stitches=stitches_arg)
     model = builder.build(material=material, config=physics_cfg, filter_rings=solver_cfg.filter_rings)
+    if presplit_active:
+        from dataclasses import replace as _dc_replace_ps
+        excl_rad = max(float(physics_cfg.cloth_contact_radius) * 2.5, 0.006)
+        uncapped = _dc_replace_ps(solver_cfg, vt_buffer_size=None, ee_buffer_size=None)
+        rest_pairs = Detector(model, uncapped).detect(model.rest, excl_rad, capture=False)
+        nf, ne = len(model.faces), len(model.edges)
+        if len(rest_pairs.vertex_ids) > 0:
+            vt_ex = rest_pairs.vertex_ids.to(torch.int64) * nf + rest_pairs.face_ids.to(torch.int64)
+            model.vertex_triangle_filter = torch.cat((model.vertex_triangle_filter, vt_ex)).unique(sorted=True)
+        if len(rest_pairs.edge_a) > 0:
+            ea, eb = rest_pairs.edge_a.to(torch.int64), rest_pairs.edge_b.to(torch.int64)
+            ee_ex = torch.minimum(ea, eb) * ne + torch.maximum(ea, eb)
+            model.edge_edge_filter = torch.cat((model.edge_edge_filter, ee_ex)).unique(sorted=True)
     _apply_per_cloth_materials(model, sources_meta, vertex_counts, [len(f) for f in face_list], arrays)
 
     body_q = make_body_query(body_verts_np, body_faces_np, body_faces_t, collider_sign_mode)
@@ -1515,13 +1984,11 @@ def _build_cloth_domain(
             dt=float(solver.model.config.dt),
         )
 
-    enable_tearing = any(bool(s.get("enable_tearing", False)) for s in sources_meta)
-    tear_threshold = float(sources_meta[0].get("tear_threshold", 1.35))
     face_counts = [len(f) for f in face_list]
-    if enable_tearing and solver_cfg.cuda_graph:
-        from dataclasses import replace as _dc_replace3
-        solver_cfg = _dc_replace3(solver_cfg, cuda_graph=False)
-        object.__setattr__(solver.config, "cuda_graph", False)
+    tb = _build_cloth_tearing_buffers(
+        sources_meta, face_list, faces_np, rest_t, solver,
+        presplit_bond_faces_np, presplit_bond_thresh_np, device,
+    )
 
     source_start_frames: list[tuple[int, int, int]] = []
     for i, src in enumerate(sources_meta):
@@ -1544,13 +2011,30 @@ def _build_cloth_domain(
             else torch.empty((0, 3), dtype=torch.float32, device=device)
         ),
         cloth_counts=list(vertex_counts),
-        enable_tearing=enable_tearing,
-        tear_threshold=tear_threshold,
+        enable_tearing=tb["enable_tearing"],
+        tear_mode=tb["tear_mode"],
+        tear_threshold=tb["tear_threshold"],
+        has_erosion=tb["has_erosion"],
+        has_presplit=tb["has_presplit"],
+        has_dynamic_split=tb["has_dynamic_split"],
+        erode_face_thresholds=tb["erode_face_thresholds"],
+        dynamic_split_source_thresholds=tb["dynamic_split_source_thresholds"],
         torn=False,
         init_faces_np=faces_np.copy(),
         curr_faces_np=faces_np.copy(),
         init_cloth_counts=list(vertex_counts),
+        init_cloth_face_counts=list(face_counts),
         cloth_face_counts=face_counts,
+        init_face_area=tb["init_face_area"],
+        init_bending_weight=tb["init_bending_weight"],
+        erode_faces_t=tb["erode_faces_t"],
+        erode_rest_edge_lens=tb["erode_rest_edge_lens"],
+        erode_face_active=tb["erode_face_active"],
+        erode_hinge_faces=tb["erode_hinge_faces"],
+        presplit_bond_faces=tb["presplit_bond_faces"],
+        presplit_bond_thresholds=tb["presplit_bond_thresholds"],
+        presplit_rest_centroid_dist=tb["presplit_rest_centroid_dist"],
+        presplit_bond_offset=presplit_bond_offset,
         init_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
         curr_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
         cloth_material=material,
@@ -1787,6 +2271,8 @@ def _collect_domain_constraints(domain, constraints_meta, arrays, rest_list, off
             sb = int(c.get("source_index_b", min(1, len(rest_list) - 1)))
             if 0 <= sa < len(rest_list) and 0 <= sb < len(rest_list):
                 glue_specs.append({
+                    "source_index_a": sa,
+                    "source_index_b": sb,
                     "positions_a": rest_list[sa],
                     "offset_a": offsets[sa],
                     "positions_b": rest_list[sb],

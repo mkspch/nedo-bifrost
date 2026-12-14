@@ -54,7 +54,15 @@ Coefficient of friction between the cloth and colliders (and cloth-to-cloth self
 
 ### `enable_tearing`
 
-Enables dynamic edge-splitting cloth tearing during simulation. When `true`, any cloth edge stretched beyond `tear_stretch` splits the mesh topology live and continues simulating the ripped fabric.
+Enables real-time GPU cloth tearing during simulation. When `true`, cloth edges or triangles stretched beyond `tear_stretch` tear live and continue simulating the ripped fabric inside CUDA Graph.
+
+### `tear_mode`
+
+Selects the GPU tearing algorithm when `enable_tearing` is enabled:
+
+- **`Triangle Erosion`** *(default, fastest — ~60–75 FPS)* — Zeroes `face_area` and adjacent `bending_weight` in-place on GPU with **zero CUDA Graph recaptures** and zero extra vertices, then hides eroded triangles from the output mesh once per frame. Best for dense meshes and maximum framerate.
+- **`Pre-Split Seams`** *(clean rip — ~35–60 FPS)* — On frame 1, un-welds tearable edges into coincident triangle corners coupled by high-stiffness breakable weld bonds. Snaps bonds in-place on GPU with **zero CUDA Graph recaptures** and **zero missing triangles**. Tip: paint `tear_weights > 5.0` outside the tear zone to keep vertex count minimal.
+- **`Dynamic Edge Split`** *(legacy)* — Dynamically duplicates vertices on overstretched edges. Keeps CUDA Graph active on all non-tearing frames via a 0.05 ms GPU stretch gate.
 
 ### `tear_stretch`
 

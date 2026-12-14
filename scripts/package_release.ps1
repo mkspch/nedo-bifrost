@@ -50,12 +50,12 @@ Get-ChildItem $StageWorker -Recurse -Filter "__pycache__" | Remove-Item -Recurse
 # 3. Installer & runtime bootstrap scripts
 $StageScripts = Join-Path $StageDir "scripts"
 New-Item -ItemType Directory -Force -Path $StageScripts | Out-Null
-foreach ($s in @("install.ps1", "uninstall.ps1", "setup_portable_runtime.ps1", "launch_maya_nedo.bat")) {
+foreach ($s in @("install.ps1", "uninstall.ps1", "setup_portable_runtime.ps1")) {
     $src = Join-Path $Root "scripts\$s"
     if (Test-Path $src) { Copy-Item $src $StageScripts }
 }
 
-# 4. Curated 12-scene demo suite (+ relative Alembic cache for demo 12)
+# 4. Curated 16-scene demo suite (+ relative Alembic cache for demo 12)
 $StageScenes = Join-Path $StageDir "scenes"
 New-Item -ItemType Directory -Force -Path $StageScenes | Out-Null
 Get-ChildItem (Join-Path $Root "scenes\[0-9][0-9]_*.ma") -ErrorAction SilentlyContinue | ForEach-Object {
@@ -68,8 +68,8 @@ if (Test-Path $TwoLayersAbc) {
     Copy-Item $TwoLayersAbc $StageCache
 }
 
-# 5. Docs, Illustrated Node Reference & License
-foreach ($f in @("README.md", "LICENSE")) {
+# 5. Docs, Illustrated Node Reference, Changelog & License
+foreach ($f in @("README.md", "CHANGELOG.md", "LICENSE")) {
     $src = Join-Path $Root $f
     if (Test-Path $src) { Copy-Item $src $StageDir }
 }

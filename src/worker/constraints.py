@@ -180,6 +180,35 @@ class BreakableStitchEnergy(StitchEnergy):
             self.active_weights[snap] = 0.0
         return n_snapped
 
+    @torch.no_grad()
+    def update_broken_by_strain(
+        self,
+        positions: torch.Tensor,
+        faces_t: torch.Tensor,
+        rest_centroid_dist: torch.Tensor,
+        bond_faces: torch.Tensor,
+        bond_thresholds: torch.Tensor,
+        bond_offset: int = 0,
+    ) -> int:
+        """Snap Pre-Split Seams weld bonds from directional centroid-to-centroid seam-normal strain.
+
+        Measures ||centroid(f1) - centroid(f0)|| / rest_centroid_dist so a horizontal pull only
+        snaps vertical seams (horizontal seams stay welded -> crisp crack, zero triangle confetti).
+        """
+        n_b = len(bond_faces)
+        if n_b == 0 or len(self.active_weights) < bond_offset + n_b:
+            return 0
+        c = (positions[faces_t[:, 0]] + positions[faces_t[:, 1]] + positions[faces_t[:, 2]]) * (1.0 / 3.0)
+        c_dist = torch.linalg.norm(c[bond_faces[:, 1]] - c[bond_faces[:, 0]], dim=-1)
+        bond_strain = c_dist / torch.clamp(rest_centroid_dist, min=1e-6)
+        sl = slice(bond_offset, bond_offset + n_b)
+        snap = (self._intact_mask[sl] > 0.0) & (bond_strain > bond_thresholds)
+        n_snapped = int(snap.sum().item())
+        if n_snapped > 0:
+            self._intact_mask[sl][snap] = 0.0
+            self.active_weights[sl][snap] = 0.0
+        return n_snapped
+
     def _constraints(self, candidate, x_prev, values, gradient):
         if len(self.attachment_ids) and self.targets is None:
             raise ValueError("body attachment targets must be set before evaluation")
@@ -446,7 +475,11 @@ def compile_constraints(
                 })
             stitch_idx_chunks.append(idx3)
             stitch_rat_chunks.append(r)
-            stitch_brk_chunks.append(np.full(n_s, brk, dtype=np.float32))
+            brk_arr = spec.get("break_distances")
+            if brk_arr is not None and len(brk_arr) == n_s:
+                stitch_brk_chunks.append(np.asarray(brk_arr, dtype=np.float32))
+            else:
+                stitch_brk_chunks.append(np.full(n_s, brk, dtype=np.float32))
             stitch_w_chunks.append(w_init)
             stitch_cursor += n_s
             k = float(spec.get("stiffness", 1000.0))

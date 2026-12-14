@@ -647,7 +647,9 @@ void nedo_solve_step(
     if (has_col_friction) sid = fnv1a_update(sid, &col_friction, sizeof(col_friction));
     for (const auto& s : cloth_srcs) {
         bool en_tear = get_bool(*s.wrapper, "enable_tearing", false);
+        std::string tear_mode = get_string(*s.wrapper, "tear_mode", "Triangle Erosion");
         float tear_th = get_float_alt(*s.wrapper, "tear_stretch", "tear_threshold", 1.35f);
+        sid = fnv1a_str(sid, tear_mode);
         int s_start = get_int(*s.wrapper, "start_frame", start_frame);
         ClothMatParams cm = resolve_cloth_material(*s.wrapper, has_col_friction, col_friction);
         float m[7] = {
@@ -747,6 +749,7 @@ void nedo_solve_step(
             if (i > 0) mj << ",";
             ClothMatParams cm = resolve_cloth_material(*s.wrapper, has_col_friction, col_friction);
             mj << "{\"enable_tearing\":" << (get_bool(*s.wrapper, "enable_tearing", false) ? "true" : "false") << ","
+               << "\"tear_mode\":\"" << json_escape(get_string(*s.wrapper, "tear_mode", "Triangle Erosion")) << "\","
                << "\"tear_threshold\":" << get_float_alt(*s.wrapper, "tear_stretch", "tear_threshold", 1.35f) << ","
                << "\"start_frame\":" << get_int(*s.wrapper, "start_frame", start_frame) << ","
                << "\"material\":{"

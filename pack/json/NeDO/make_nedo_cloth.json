@@ -26,7 +26,7 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stretch_stiffness\"\n                    },\n                    {\n                        \"port\": \"area_stiffness\"\n                    },\n                    {\n                        \"port\": \"bend_stiffness\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Tearing\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_tearing\"\n                    },\n                    {\n                        \"port\": \"tear_stretch\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stretch_weights\"\n                    },\n                    {\n                        \"port\": \"bend_weights\"\n                    },\n                    {\n                        \"port\": \"tear_weights\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    }\n                ],\n                \"unique_id\": 5\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stretch_stiffness\"\n                    },\n                    {\n                        \"port\": \"area_stiffness\"\n                    },\n                    {\n                        \"port\": \"bend_stiffness\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Tearing\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_tearing\"\n                    },\n                    {\n                        \"port\": \"tear_mode\"\n                    },\n                    {\n                        \"port\": \"tear_stretch\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stretch_weights\"\n                    },\n                    {\n                        \"port\": \"bend_weights\"\n                    },\n                    {\n                        \"port\": \"tear_weights\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    }\n                ],\n                \"unique_id\": 5\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
@@ -162,6 +162,24 @@
                     "portDefault": "false"
                 },
                 {
+                    "portName": "tear_mode",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "Triangle Erosion",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={Triangle Erosion;Pre-Split Seams;Dynamic Edge Split}"
+                        }
+                    ]
+                },
+                {
                     "portName": "tear_stretch",
                     "portDirection": "input",
                     "portType": "float",
@@ -282,6 +300,10 @@
                 },
                 {
                     "nodeName": "sp_16",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_17",
                     "nodeType": "Core::Object::set_property"
                 },
                 {
@@ -423,6 +445,14 @@
                 },
                 {
                     "source": "sp_16.out_object",
+                    "target": "sp_17.object"
+                },
+                {
+                    "source": ".tear_mode",
+                    "target": "sp_17.value"
+                },
+                {
+                    "source": "sp_17.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -520,6 +550,11 @@
                     "valueName": "sp_16.key",
                     "valueType": "string",
                     "value": "rest_positions"
+                },
+                {
+                    "valueName": "sp_17.key",
+                    "valueType": "string",
+                    "value": "tear_mode"
                 }
             ]
         }

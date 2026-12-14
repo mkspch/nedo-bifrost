@@ -3,6 +3,7 @@ tools/
 build/
 dist/
 archive/
+scripts/launch_maya_nedo_*.bat
 
 # Portable runtime, downloaded weights & compiled binaries (installed via scripts/install.ps1)
 pack/runtime/
