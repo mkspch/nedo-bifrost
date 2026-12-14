@@ -102,9 +102,10 @@ class SubSolverState:
     erode_rest_edge_lens: torch.Tensor | None = None
     erode_face_active: torch.Tensor | None = None
     erode_hinge_faces: torch.Tensor | None = None
-    # Pre-Split Seams true dimensionless edge-strain snap buffers (0 CUDA Graph recaptures)
+    # Pre-Split Seams directional seam-normal strain snap buffers (0 CUDA Graph recaptures)
     presplit_bond_faces: torch.Tensor | None = None
     presplit_bond_thresholds: torch.Tensor | None = None
+    presplit_rest_centroid_dist: torch.Tensor | None = None
     presplit_bond_offset: int = 0
     init_pinned_np: np.ndarray | None = None
     curr_pinned_np: np.ndarray | None = None
@@ -887,18 +888,18 @@ class SimulationSession:
                     if dom.solver.iteration_graph is not None:
                         dom.solver.iteration_graph.resident = None
             elif dom.tear_mode == "Pre-Split Seams":
-                # True dimensionless edge-stretch snapping on GPU (resolution- & material-agnostic, 0 recaptures!)
+                # Directional centroid-to-centroid seam-normal strain snapping (0 recaptures, 0 confetti!)
                 if (
                     isinstance(dom.solver.energy, BreakableStitchEnergy)
                     and dom.presplit_bond_faces is not None
                     and dom.presplit_bond_thresholds is not None
+                    and dom.presplit_rest_centroid_dist is not None
                     and dom.erode_faces_t is not None
-                    and dom.erode_rest_edge_lens is not None
                 ):
                     n_snap = dom.solver.energy.update_broken_by_strain(
                         dom.state.positions[:n_cloth_curr],
                         dom.erode_faces_t,
-                        dom.erode_rest_edge_lens,
+                        dom.presplit_rest_centroid_dist,
                         dom.presplit_bond_faces,
                         dom.presplit_bond_thresholds,
                         bond_offset=dom.presplit_bond_offset,
@@ -1548,6 +1549,7 @@ def _build_hybrid_domain(
         erode_hinge_faces=erode_hinge_faces,
         presplit_bond_faces=presplit_bond_faces_t,
         presplit_bond_thresholds=presplit_bond_thresh_t,
+        presplit_rest_centroid_dist=presplit_rest_cdist_t,
         presplit_bond_offset=presplit_bond_offset,
         init_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
         curr_pinned_np=compiled.pinned_mask[:n_cloth].detach().cpu().numpy().copy(),
@@ -1766,6 +1768,12 @@ def _build_cloth_domain(
         if presplit_bond_thresh_np is not None and len(presplit_bond_thresh_np) > 0
         else None
     )
+    presplit_rest_cdist_t = None
+    if presplit_bond_faces_t is not None and len(faces_t) > 0:
+        rc = (rest_t[faces_t[:, 0]] + rest_t[faces_t[:, 1]] + rest_t[faces_t[:, 2]]) * (1.0 / 3.0)
+        presplit_rest_cdist_t = torch.linalg.norm(
+            rc[presplit_bond_faces_t[:, 1]] - rc[presplit_bond_faces_t[:, 0]], dim=-1
+        )
 
     source_start_frames: list[tuple[int, int, int]] = []
     for i, src in enumerate(sources_meta):
@@ -1805,6 +1813,7 @@ def _build_cloth_domain(
         erode_hinge_faces=erode_hinge_faces,
         presplit_bond_faces=presplit_bond_faces_t,
         presplit_bond_thresholds=presplit_bond_thresh_t,
+        presplit_rest_centroid_dist=presplit_rest_cdist_t,
         presplit_bond_offset=presplit_bond_offset,
         init_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),
         curr_pinned_np=compiled.pinned_mask.detach().cpu().numpy().copy(),

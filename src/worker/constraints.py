@@ -185,23 +185,22 @@ class BreakableStitchEnergy(StitchEnergy):
         self,
         positions: torch.Tensor,
         faces_t: torch.Tensor,
-        rest_edge_lens: torch.Tensor,
+        rest_centroid_dist: torch.Tensor,
         bond_faces: torch.Tensor,
         bond_thresholds: torch.Tensor,
         bond_offset: int = 0,
     ) -> int:
-        """Snap Pre-Split Seams weld bonds directly from true dimensionless triangle edge stretch."""
+        """Snap Pre-Split Seams weld bonds from directional centroid-to-centroid seam-normal strain.
+
+        Measures ||centroid(f1) - centroid(f0)|| / rest_centroid_dist so a horizontal pull only
+        snaps vertical seams (horizontal seams stay welded -> crisp crack, zero triangle confetti).
+        """
         n_b = len(bond_faces)
         if n_b == 0 or len(self.active_weights) < bond_offset + n_b:
             return 0
-        p0, p1, p2 = positions[faces_t[:, 0]], positions[faces_t[:, 1]], positions[faces_t[:, 2]]
-        curr_lens = torch.stack([
-            torch.linalg.norm(p1 - p0, dim=-1),
-            torch.linalg.norm(p2 - p1, dim=-1),
-            torch.linalg.norm(p0 - p2, dim=-1),
-        ], dim=-1)
-        face_max_strain = (curr_lens / torch.clamp(rest_edge_lens, min=1e-6)).max(dim=-1).values
-        bond_strain = torch.maximum(face_max_strain[bond_faces[:, 0]], face_max_strain[bond_faces[:, 1]])
+        c = (positions[faces_t[:, 0]] + positions[faces_t[:, 1]] + positions[faces_t[:, 2]]) * (1.0 / 3.0)
+        c_dist = torch.linalg.norm(c[bond_faces[:, 1]] - c[bond_faces[:, 0]], dim=-1)
+        bond_strain = c_dist / torch.clamp(rest_centroid_dist, min=1e-6)
         sl = slice(bond_offset, bond_offset + n_b)
         snap = (self._intact_mask[sl] > 0.0) & (bond_strain > bond_thresholds)
         n_snapped = int(snap.sum().item())
