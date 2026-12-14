@@ -77,7 +77,7 @@ def _classify_column(node_type: str) -> int:
     nt = node_type or ""
     if any(k in nt for k in ("get_component_tag", "get_geo_property", "get_point_position", "tetrahedralize_mesh", "Core::Time::time", "memory_cache", "array_size")):
         return 1
-    if any(k in nt for k in ("Core::Logic::", "Core::Type_Conversion::", "Core::Math::", "resize_array", "vector3_to_scalar", "scalar_to_vector3", "set_point_position")):
+    if any(k in nt for k in ("Core::Logic::", "Core::Type_Conversion::", "Core::Math::", "resize_array", "vector3_to_scalar", "vector4_to_scalar", "scalar_to_vector3", "set_point_position")):
         return 2
     if "compute_on_frame" in nt:
         return 3
@@ -1833,6 +1833,20 @@ def build_16_cloth_tear_pull_apart() -> Path:
     add_component_tag(cloth_in, "pin_top", top_ids)
     add_component_tag(cloth_in, "grab_left", grab_l_ids)
     add_component_tag(cloth_in, "grab_right", grab_r_ids)
+
+    # Paint a REAL Maya RGBA vertex color set ('nedo_tear_mask') on cloth_banner_in!
+    #   Red center strip (|x| <= 18 cm, R=1) -> tear_weight = 0.85 (pre-split & tearable!)
+    #   Blue outer wings (|x| > 18 cm, R=0)  -> tear_weight = 10.0 (> 5.0 -> stays 100% welded for max FPS!)
+    cmds.polyColorSet(cloth_in, create=True, colorSet="nedo_tear_mask", clamped=False, representation="RGBA")
+    cmds.polyColorSet(cloth_in, currentColorSet=True, colorSet="nedo_tear_mask")
+    cmds.setAttr(f"{cloth_in}Shape.displayColors", 1)
+    for i, p in enumerate(pts):
+        in_strip = 1.0 if abs(p[0]) <= 18.0 else 0.0
+        if in_strip > 0.5:
+            cmds.polyColorPerVertex(f"{cloth_in}.vtx[{i}]", r=1.0, g=0.15, b=0.15, a=1.0)
+        else:
+            cmds.polyColorPerVertex(f"{cloth_in}.vtx[{i}]", r=0.0, g=0.35, b=0.75, a=1.0)
+
     cmds.setAttr(f"{cloth_in}.visibility", 0)
     cmds.parent(cloth_in, in_grp)
 
@@ -1874,6 +1888,23 @@ def build_16_cloth_tear_pull_apart() -> Path:
     gl_ids = add_frame1_tag_reader(bg, "/input.cloth_geo", "point_grab_left_tag")
     gr_ids = add_frame1_tag_reader(bg, "/input.cloth_geo", "point_grab_right_tag")
 
+    # Read painted 'nedo_tear_mask' on frame 1 ONLY (Red=1 -> tear_weight 0.85, Blue=0 -> 10.0 welded!)
+    gp_tm = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Geometry::Properties,get_geo_property")[0]
+    cof_tm = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::Common,compute_on_frame")[0]
+    v4_tm = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Core::Conversion,vector4_to_scalar")[0]
+    cr_tm = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Core::Math,change_range")[0]
+    cmds.vnnConnect(bg, "/input.cloth_geo", f"/{gp_tm}.geometry")
+    cmds.vnnNode(bg, f"/{gp_tm}", setPortDefaultValues=("property", "nedo_tear_mask"))
+    cmds.vnnNode(bg, f"/{gp_tm}", setPortDataType=("type", "array<Math::float4>"))
+    cmds.vnnNode(bg, f"/{gp_tm}", setPortDefaultValues=("target", "point_component"))
+    cmds.vnnNode(bg, f"/{cof_tm}", setPortDefaultValues=("frame_to_pull_on", "1"))
+    cmds.vnnConnect(bg, f"/{gp_tm}.data", f"/{cof_tm}.value_to_pull")
+    cmds.vnnConnect(bg, f"/{cof_tm}.cached_value", f"/{v4_tm}.vector4")
+    cmds.vnnConnect(bg, f"/{v4_tm}.x", f"/{cr_tm}.value")
+    for pn, pv in (("from_start", "0.0"), ("from_end", "1.0"), ("to_start", "10.0"), ("to_end", "0.85")):
+        cmds.vnnNode(bg, f"/{cr_tm}", setPortDataType=(pn, "float"))
+        cmds.vnnNode(bg, f"/{cr_tm}", setPortDefaultValues=(pn, pv))
+
     mc = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,make_nedo_cloth")[0]
     pin = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_pin_constraint")[0]
     att_l = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_attach_constraint")[0]
@@ -1887,8 +1918,9 @@ def build_16_cloth_tear_pull_apart() -> Path:
     cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("stretch_stiffness", "20.0"))
     cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("area_stiffness", "30.0"))
     cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("enable_tearing", "1"))
-    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_mode", "Triangle Erosion"))
-    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_stretch", "1.16"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_mode", "Pre-Split Seams"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_stretch", "1.18"))
+    cmds.vnnConnect(bg, f"/{cr_tm}.result", f"/{mc}.tear_weights")
     cmds.vnnNode(bg, f"/{att_l}", setPortDefaultValues=("stiffness", "800.0"))
     cmds.vnnNode(bg, f"/{att_l}", setPortDefaultValues=("damping_ratio", "0.5"))
     cmds.vnnNode(bg, f"/{att_r}", setPortDefaultValues=("stiffness", "800.0"))
@@ -2040,16 +2072,17 @@ DEMO_NOTES: dict[str, tuple[str, str, str]] = {
         "CUBIC WEIGHT RAMP\n`goal_weight^3` is wrapped in a 1-element `resize_array` to broadcast smoothly across all vertices inside CUDA Graph.",
     ),
     "15_cloth_tear_ball_drop": (
-        "15 - REAL-TIME CLOTH TEARING: BALL DROP (CUDA GRAPH)",
-        "A heavy sphere punches straight through a 2,048-triangle taut cloth net at full CUDA Graph speed (~55-75 FPS, zero recaptures!).\n"
-        "- Try switching `make_nedo_cloth.tear_mode` between `Triangle Erosion` (fastest, 0 extra verts) and `Pre-Split Seams` (razor-sharp zero-missing-triangle rip!).",
+        "15 - REAL-TIME CLOTH TEARING: BALL DROP (`Triangle Erosion` vs `Dynamic Edge Split`)",
+        "A heavy sphere punches straight through a 2,048-triangle taut cloth net at full CUDA Graph speed (~50-65 FPS, zero recaptures!).\n"
+        "- DEFAULT: `make_nedo_cloth.tear_mode = Triangle Erosion` (fastest, 0 extra verts, 0 CUDA Graph recaptures, ~2 ms reset).\n"
+        "- SECONDARY OPTION: Switch `make_nedo_cloth.tear_mode` to `Dynamic Edge Split` to compare dynamic vertex-splitting tearing (GPU-gated CUDA Graph).",
         "FRAME-1 BORDER PIN TAG\n`point_pin_border_tag` is read once on frame 1 via `compute_on_frame` (0.0 ms/f during playback).",
     ),
     "16_cloth_tear_pull_apart": (
-        "16 - REAL-TIME CLOTH TEARING: TOP PINNED & PULLED APART (CUDA GRAPH)",
-        "Inspired by the original NeDO paper fracture demo: a hanging cloth banner is pinned along the top and ripped up the middle by two opposing bottom clamps!\n"
-        "- Switch `make_nedo_cloth.tear_mode` between `Triangle Erosion` (max FPS) and `Pre-Split Seams` (crisp zero-gap seam tear).",
-        "FRAME-1 COMPONENT TAGS\n`point_pin_top_tag`, `point_grab_left_tag`, and `point_grab_right_tag` are cached once on frame 1 via `compute_on_frame`.",
+        "16 - PAINTED `Pre-Split Seams` TEARING: TOP PINNED & PULLED APART",
+        "Inspired by the NeDO paper fracture demo: top-pinned cloth ripped up the middle by two opposing bottom clamps with ZERO missing triangles!\n"
+        "- Unhide `cloth_banner_in` to inspect/repaint color set `nedo_tear_mask`: Red center strip (`tear_weights = 0.85`) is pre-split & tearable; Blue outer wings (`tear_weights = 10.0 > 5.0`) stay 100% welded for maximum GPU speed!",
+        "FRAME-1 PAINTED TEAR MASK & TAGS\n`get_geo_property('nedo_tear_mask')` + Component Tags (`point_*_tag`) are cached once on frame 1 via `compute_on_frame`.",
     ),
 }
 

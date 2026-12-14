@@ -116,8 +116,8 @@ All 16 curated demos use native `bifrostGraphShape` Viewport 2.0 shading (`stand
 | 12 | `12_character_two_layers_optimized.ma` | 45k-tri 2-layer character garment benchmark (~30 FPS with `memory_cache` on `scenes/cache/two_layers_body.abc` + native VP2 shading) |
 | 13 | `13_tet_cannon_inherited_velocity.ma` | One frame-1 tetrahedralized torus fired in 6 staggered shots (`start_frame` + `initial_velocity`) with zero-rebuild GPU activation (~55 FPS) |
 | 14 | `14_anim_to_sim_goal_release.ma` | Hand-animated goal mesh (`Match Vertex (Goal)`) releasing into free cloth sim, then gliding smoothly back onto the goal via `damping_ratio = 1.2` (zero overshoot, ~66 FPS) |
-| 15 | `15_cloth_tear_ball_drop.ma` | Real-time CUDA-Graph cloth tearing: heavy sphere punches through a 2,048-tri taut cloth net (`Triangle Erosion` ~50–65 FPS / `Pre-Split Seams` ~40 FPS, 0 recaptures) |
-| 16 | `16_cloth_tear_pull_apart.ma` | Inspired by the NeDO paper video: top-pinned hanging cloth ripped straight up the middle by two opposing bottom pull clamps inside CUDA Graph |
+| 15 | `15_cloth_tear_ball_drop.ma` | Real-time CUDA-Graph cloth tearing: heavy sphere punches through a 2,048-tri taut cloth net (`Triangle Erosion` default ~50–65 FPS, or switch to `Dynamic Edge Split` to compare) |
+| 16 | `16_cloth_tear_pull_apart.ma` | Pre-painted `Pre-Split Seams` tearing (`nedo_tear_mask`): top-pinned hanging cloth ripped up the middle by two opposing clamps with zero missing triangles & 0 CUDA Graph recaptures |
 
 ---
 
