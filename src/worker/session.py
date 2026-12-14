@@ -583,8 +583,7 @@ class SimulationSession:
                     positions=dom.init_positions_m.clone(),
                     velocity=dom.init_velocity_m.clone(),
                 )
-                if dom.solver.iteration_graph is not None:
-                    dom.solver.iteration_graph.resident = None
+                dom.solver.iteration_graph = None
                 dom.torn = False
             elif dom.enable_tearing and dom.tear_mode == "Pre-Split Seams":
                 # Instant GPU reset — restore state & BreakableStitchEnergy weights
@@ -592,8 +591,7 @@ class SimulationSession:
                     positions=dom.init_positions_m.clone(),
                     velocity=dom.init_velocity_m.clone(),
                 )
-                if dom.solver.iteration_graph is not None:
-                    dom.solver.iteration_graph.resident = None
+                dom.solver.iteration_graph = None
                 dom.torn = False
             elif dom.enable_tearing and dom.torn and dom.init_faces_np is not None:
                 n_init_c = sum(dom.init_cloth_counts) if dom.init_cloth_counts else len(dom.init_positions_m)
