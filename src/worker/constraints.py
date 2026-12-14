@@ -446,7 +446,11 @@ def compile_constraints(
                 })
             stitch_idx_chunks.append(idx3)
             stitch_rat_chunks.append(r)
-            stitch_brk_chunks.append(np.full(n_s, brk, dtype=np.float32))
+            brk_arr = spec.get("break_distances")
+            if brk_arr is not None and len(brk_arr) == n_s:
+                stitch_brk_chunks.append(np.asarray(brk_arr, dtype=np.float32))
+            else:
+                stitch_brk_chunks.append(np.full(n_s, brk, dtype=np.float32))
             stitch_w_chunks.append(w_init)
             stitch_cursor += n_s
             k = float(spec.get("stiffness", 1000.0))

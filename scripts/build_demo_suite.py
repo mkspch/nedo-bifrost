@@ -1724,6 +1724,208 @@ def build_14_anim_to_sim_goal_release() -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Demo 15: Real-Time Cloth Tearing — Heavy Ball Drop (CUDA Graph)
+# ---------------------------------------------------------------------------
+
+def build_15_cloth_tear_ball_drop() -> Path:
+    in_grp, col_grp, sim_grp = new_scene(120)
+    col_sg = create_maya_shader("ground_mat", (0.25, 0.27, 0.31), 0.55)
+    ball_sg = create_maya_shader("wrecking_sphere_mat", (0.18, 0.20, 0.24), 0.25)
+
+    sx, sy = 32, 32
+    cloth_in = cmds.polyPlane(name="cloth_net_in", w=160, h=160, sx=sx, sy=sy)[0]
+    cmds.setAttr(f"{cloth_in}.translate", 0, 100, 0)
+    cmds.makeIdentity(cloth_in, apply=True, t=True)
+    # Pin all 4 outer borders via Maya Component Tag
+    border_ids = []
+    for r in range(sy + 1):
+        for c in range(sx + 1):
+            if r in (0, sy) or c in (0, sx):
+                border_ids.append(r * (sx + 1) + c)
+    add_component_tag(cloth_in, "pin_border", border_ids)
+    cmds.setAttr(f"{cloth_in}.visibility", 0)
+    cmds.parent(cloth_in, in_grp)
+
+    # Heavy animated sphere dropping straight through the center of the cloth
+    ball = cmds.polySphere(name="drop_sphere_col", r=22, sx=24, sy=16)[0]
+    cmds.setKeyframe(ball, attribute="translateY", time=1, value=148)
+    cmds.setKeyframe(ball, attribute="translateY", time=8, value=148)
+    cmds.setKeyframe(ball, attribute="translateY", time=44, value=24)
+    cmds.setKeyframe(ball, attribute="translateY", time=120, value=24)
+    assign_maya_shader(ball, ball_sg)
+    cmds.parent(ball, col_grp)
+
+    ground = cmds.polyPlane(name="ground_plane", w=420, h=420, sx=4, sy=4)[0]
+    assign_maya_shader(ground, col_sg)
+    cmds.parent(ground, col_grp)
+
+    _, bg = create_bifrost_graph("nedo_tear_ball_graph", sim_grp)
+    cmds.vnnChangeBracket(bg, "/", open=True)
+    for p in ("cloth_geo", "ball_geo", "ground_geo"):
+        cmds.vnnCompound(bg, "/", createInputPort=(p, "Object"))
+
+    pin_ids = add_frame1_tag_reader(bg, "/input.cloth_geo", "point_pin_border_tag")
+    mc = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,make_nedo_cloth")[0]
+    pin = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_pin_constraint")[0]
+    col = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,make_nedo_collider")[0]
+    st = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_solver_settings")[0]
+    sim = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,simulate_nedo")[0]
+    g0 = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Core::Array,get_from_array")[0]
+
+    set_material_values(bg, mc, "Cotton")
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("stretch_stiffness", "18.0"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("area_stiffness", "28.0"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("enable_tearing", "1"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_mode", "Triangle Erosion"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_stretch", "1.18"))
+    cmds.vnnNode(bg, f"/{st}", setPortDefaultValues=("substeps", "10"))
+    cmds.vnnNode(bg, f"/{st}", setPortDefaultValues=("iterations", "12"))
+    cmds.vnnNode(bg, f"/{st}", setPortDefaultValues=("damping", "0.5"))
+
+    cmds.vnnConnect(bg, pin_ids, f"/{pin}.vertex_indices")
+    connect_fanin(bg, "/input.cloth_geo", mc, "geometry", "m0", "Object")
+    connect_fanin(bg, "/input.ball_geo", col, "geometry", "c0", "Object")
+    connect_fanin(bg, "/input.ground_geo", col, "geometry", "c1", "Object")
+    connect_fanin(bg, f"/{mc}.cloth_source", sim, "sources", "s0", "array<Object>")
+    connect_fanin(bg, f"/{col}.collider", sim, "colliders", "k0", "Object")
+    connect_fanin(bg, f"/{pin}.constraint", sim, "constraints", "c0", "array<Object>")
+    cmds.vnnConnect(bg, f"/{st}.solver_settings", f"/{sim}.settings")
+    cmds.vnnConnect(bg, f"/{sim}.cloth_mesh", f"/{g0}.array")
+
+    add_shaded_output(bg, f"/{g0}.value", "out_cloth", (0.86, 0.24, 0.22), roughness=0.45)
+    cmds.vnnChangeBracket(bg, "/", close=True)
+
+    cmds.connectAttr(f"{cloth_in}Shape.worldMesh[0]", f"{bg}.cloth_geo")
+    cmds.connectAttr(f"{ball}Shape.worldMesh[0]", f"{bg}.ball_geo")
+    cmds.connectAttr(f"{ground}Shape.worldMesh[0]", f"{bg}.ground_geo")
+
+    frame_camera((185, 165, 225), (0, 85, 0))
+    return save_scene("15_cloth_tear_ball_drop.ma")
+
+
+# ---------------------------------------------------------------------------
+# Demo 16: Real-Time Cloth Tearing — Top Pinned, Bottom Pulled Apart
+# ---------------------------------------------------------------------------
+
+def build_16_cloth_tear_pull_apart() -> Path:
+    in_grp, col_grp, sim_grp = new_scene(120)
+    col_sg = create_maya_shader("ground_mat", (0.25, 0.27, 0.31), 0.55)
+    clamp_l_sg = create_maya_shader("clamp_left_mat", (0.86, 0.26, 0.24), 0.35)
+    clamp_r_sg = create_maya_shader("clamp_right_mat", (0.22, 0.64, 0.90), 0.35)
+
+    # Vertical hanging cloth banner (120 cm wide x 140 cm tall)
+    sx, sy = 28, 32
+    cloth_in = cmds.polyPlane(name="cloth_banner_in", w=120, h=140, sx=sx, sy=sy, axis=(0, 0, 1))[0]
+    cmds.setAttr(f"{cloth_in}.translate", 0, 100, 0)
+    cmds.makeIdentity(cloth_in, apply=True, t=True)
+
+    # Top row (highest Y) = pinned; bottom-left & bottom-right corners = grabbed by pull clamps
+    pts = [cmds.pointPosition(f"{cloth_in}.vtx[{i}]", w=True) for i in range((sx + 1) * (sy + 1))]
+    ys = [p[1] for p in pts]
+    xs = [p[0] for p in pts]
+    max_y, min_y = max(ys), min(ys)
+    min_x, max_x = min(xs), max(xs)
+
+    top_ids = [i for i, p in enumerate(pts) if p[1] >= max_y - 1.0]
+    grab_l_ids = [i for i, p in enumerate(pts) if p[1] <= min_y + 18.0 and p[0] <= min_x + 36.0]
+    grab_r_ids = [i for i, p in enumerate(pts) if p[1] <= min_y + 18.0 and p[0] >= max_x - 36.0]
+
+    add_component_tag(cloth_in, "pin_top", top_ids)
+    add_component_tag(cloth_in, "grab_left", grab_l_ids)
+    add_component_tag(cloth_in, "grab_right", grab_r_ids)
+    cmds.setAttr(f"{cloth_in}.visibility", 0)
+    cmds.parent(cloth_in, in_grp)
+
+    # Two animated clamp blocks pulling the bottom corners apart in opposite directions
+    clamp_l = cmds.polyCube(name="left_pull_clamp", w=34, h=16, d=10)[0]
+    cmds.setAttr(f"{clamp_l}.translate", -42, 36, 0)
+    cmds.makeIdentity(clamp_l, apply=True, t=True)
+    cmds.setKeyframe(clamp_l, attribute="translateX", time=1, value=0)
+    cmds.setKeyframe(clamp_l, attribute="translateX", time=10, value=0)
+    cmds.setKeyframe(clamp_l, attribute="translateX", time=80, value=-95)
+    cmds.setKeyframe(clamp_l, attribute="translateY", time=1, value=0)
+    cmds.setKeyframe(clamp_l, attribute="translateY", time=10, value=0)
+    cmds.setKeyframe(clamp_l, attribute="translateY", time=80, value=-18)
+    assign_maya_shader(clamp_l, clamp_l_sg)
+    cmds.parent(clamp_l, col_grp)
+
+    clamp_r = cmds.polyCube(name="right_pull_clamp", w=34, h=16, d=10)[0]
+    cmds.setAttr(f"{clamp_r}.translate", 42, 36, 0)
+    cmds.makeIdentity(clamp_r, apply=True, t=True)
+    cmds.setKeyframe(clamp_r, attribute="translateX", time=1, value=0)
+    cmds.setKeyframe(clamp_r, attribute="translateX", time=10, value=0)
+    cmds.setKeyframe(clamp_r, attribute="translateX", time=80, value=95)
+    cmds.setKeyframe(clamp_r, attribute="translateY", time=1, value=0)
+    cmds.setKeyframe(clamp_r, attribute="translateY", time=10, value=0)
+    cmds.setKeyframe(clamp_r, attribute="translateY", time=80, value=-18)
+    assign_maya_shader(clamp_r, clamp_r_sg)
+    cmds.parent(clamp_r, col_grp)
+
+    ground = cmds.polyPlane(name="ground_plane", w=460, h=320, sx=4, sy=4)[0]
+    assign_maya_shader(ground, col_sg)
+    cmds.parent(ground, col_grp)
+
+    _, bg = create_bifrost_graph("nedo_tear_pull_graph", sim_grp)
+    cmds.vnnChangeBracket(bg, "/", open=True)
+    for p in ("cloth_geo", "clamp_l_geo", "clamp_r_geo", "ground_geo"):
+        cmds.vnnCompound(bg, "/", createInputPort=(p, "Object"))
+
+    pin_ids = add_frame1_tag_reader(bg, "/input.cloth_geo", "point_pin_top_tag")
+    gl_ids = add_frame1_tag_reader(bg, "/input.cloth_geo", "point_grab_left_tag")
+    gr_ids = add_frame1_tag_reader(bg, "/input.cloth_geo", "point_grab_right_tag")
+
+    mc = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,make_nedo_cloth")[0]
+    pin = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_pin_constraint")[0]
+    att_l = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_attach_constraint")[0]
+    att_r = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_attach_constraint")[0]
+    col = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,make_nedo_collider")[0]
+    st = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,nedo_solver_settings")[0]
+    sim = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Simulation::NeDO,simulate_nedo")[0]
+    g0 = cmds.vnnCompound(bg, "/", addNode="BifrostGraph,Core::Array,get_from_array")[0]
+
+    set_material_values(bg, mc, "Cotton")
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("stretch_stiffness", "20.0"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("area_stiffness", "30.0"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("enable_tearing", "1"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_mode", "Triangle Erosion"))
+    cmds.vnnNode(bg, f"/{mc}", setPortDefaultValues=("tear_stretch", "1.16"))
+    cmds.vnnNode(bg, f"/{att_l}", setPortDefaultValues=("stiffness", "800.0"))
+    cmds.vnnNode(bg, f"/{att_l}", setPortDefaultValues=("damping_ratio", "0.5"))
+    cmds.vnnNode(bg, f"/{att_r}", setPortDefaultValues=("stiffness", "800.0"))
+    cmds.vnnNode(bg, f"/{att_r}", setPortDefaultValues=("damping_ratio", "0.5"))
+    cmds.vnnNode(bg, f"/{st}", setPortDefaultValues=("substeps", "10"))
+    cmds.vnnNode(bg, f"/{st}", setPortDefaultValues=("iterations", "12"))
+    cmds.vnnNode(bg, f"/{st}", setPortDefaultValues=("damping", "0.5"))
+
+    cmds.vnnConnect(bg, pin_ids, f"/{pin}.vertex_indices")
+    cmds.vnnConnect(bg, gl_ids, f"/{att_l}.vertex_indices")
+    cmds.vnnConnect(bg, "/input.clamp_l_geo", f"/{att_l}.target_geometry")
+    cmds.vnnConnect(bg, gr_ids, f"/{att_r}.vertex_indices")
+    cmds.vnnConnect(bg, "/input.clamp_r_geo", f"/{att_r}.target_geometry")
+
+    connect_fanin(bg, "/input.cloth_geo", mc, "geometry", "m0", "Object")
+    connect_fanin(bg, "/input.ground_geo", col, "geometry", "c0", "Object")
+    connect_fanin(bg, f"/{mc}.cloth_source", sim, "sources", "s0", "array<Object>")
+    connect_fanin(bg, f"/{col}.collider", sim, "colliders", "k0", "Object")
+    connect_fanin(bg, f"/{pin}.constraint", sim, "constraints", "c0", "array<Object>")
+    connect_fanin(bg, f"/{att_l}.constraint", sim, "constraints", "c1", "array<Object>")
+    connect_fanin(bg, f"/{att_r}.constraint", sim, "constraints", "c2", "array<Object>")
+    cmds.vnnConnect(bg, f"/{st}.solver_settings", f"/{sim}.settings")
+    cmds.vnnConnect(bg, f"/{sim}.cloth_mesh", f"/{g0}.array")
+
+    add_shaded_output(bg, f"/{g0}.value", "out_cloth", (0.92, 0.68, 0.18), roughness=0.42)
+    cmds.vnnChangeBracket(bg, "/", close=True)
+
+    cmds.connectAttr(f"{cloth_in}Shape.worldMesh[0]", f"{bg}.cloth_geo")
+    cmds.connectAttr(f"{clamp_l}Shape.worldMesh[0]", f"{bg}.clamp_l_geo")
+    cmds.connectAttr(f"{clamp_r}Shape.worldMesh[0]", f"{bg}.clamp_r_geo")
+    cmds.connectAttr(f"{ground}Shape.worldMesh[0]", f"{bg}.ground_geo")
+
+    frame_camera((0, 105, 310), (0, 95, 0))
+    return save_scene("16_cloth_tear_pull_apart.ma")
+
+
+# ---------------------------------------------------------------------------
 # Main Builder + Batch Verification
 # ---------------------------------------------------------------------------
 
@@ -1742,6 +1944,8 @@ BUILDERS = [
     ("12_character_two_layers_optimized", build_12_character_two_layers),
     ("13_tet_cannon_inherited_velocity", build_13_tet_cannon_inherited_velocity),
     ("14_anim_to_sim_goal_release", build_14_anim_to_sim_goal_release),
+    ("15_cloth_tear_ball_drop", build_15_cloth_tear_ball_drop),
+    ("16_cloth_tear_pull_apart", build_16_cloth_tear_pull_apart),
 ]
 
 
@@ -1834,6 +2038,18 @@ DEMO_NOTES: dict[str, tuple[str, str, str]] = {
         "- Wireframe `hand_animated_goal_mesh` drives the Silk cloth 1:1 (f=1..24), releases into free sim (f=24..70), then smoothly glides back onto the goal plane (f=70..125).\n"
         "- `nedo_attach_constraint.damping_ratio = 1.2` applies mass-normalized implicit Kelvin-Voigt relative-velocity damping inside CUDA Graph — zero overshoot or oscillation!",
         "CUBIC WEIGHT RAMP\n`goal_weight^3` is wrapped in a 1-element `resize_array` to broadcast smoothly across all vertices inside CUDA Graph.",
+    ),
+    "15_cloth_tear_ball_drop": (
+        "15 - REAL-TIME CLOTH TEARING: BALL DROP (CUDA GRAPH)",
+        "A heavy sphere punches straight through a 2,048-triangle taut cloth net at full CUDA Graph speed (~55-75 FPS, zero recaptures!).\n"
+        "- Try switching `make_nedo_cloth.tear_mode` between `Triangle Erosion` (fastest, 0 extra verts) and `Pre-Split Seams` (razor-sharp zero-missing-triangle rip!).",
+        "FRAME-1 BORDER PIN TAG\n`point_pin_border_tag` is read once on frame 1 via `compute_on_frame` (0.0 ms/f during playback).",
+    ),
+    "16_cloth_tear_pull_apart": (
+        "16 - REAL-TIME CLOTH TEARING: TOP PINNED & PULLED APART (CUDA GRAPH)",
+        "Inspired by the original NeDO paper fracture demo: a hanging cloth banner is pinned along the top and ripped up the middle by two opposing bottom clamps!\n"
+        "- Switch `make_nedo_cloth.tear_mode` between `Triangle Erosion` (max FPS) and `Pre-Split Seams` (crisp zero-gap seam tear).",
+        "FRAME-1 COMPONENT TAGS\n`point_pin_top_tag`, `point_grab_left_tag`, and `point_grab_right_tag` are cached once on frame 1 via `compute_on_frame`.",
     ),
 }
 

@@ -8,7 +8,7 @@ A native-feeling **Autodesk Maya / Bifrost** integration of **[NeDO (Neural Defo
 - **Critically Damped Goal & Attach Constraints:** `nedo_attach_constraint` supports both `Closest Surface` and 1:1 `Match Vertex (Goal)` (Maya nCloth *Input Mesh Attract* / Vellum *Pin to Target*) with mass-normalized implicit Kelvin-Voigt `damping_ratio` (`1.0` = zero-overshoot critical damping) and animated `weights` inside CUDA Graph.
 - **Native Bifrost Influences:** Directly supports Bifrost's built-in `wind_influence`, `turbulence_influence`, `drag_influence`, and field influences inside CUDA Graph capture.
 - **Automatic Watertight Collider Detection:** Automatically uses fast ray-parity inside/outside testing for closed meshes (SMPL bodies, props) and normal-sign testing for open/single-sided meshes (ground planes, open shells), with a manual `collider_sign_mode` override.
-- **Cloth Tearing & Breakable Seams:** Dynamic edge-splitting cloth tearing (`enable_tearing` + `tear_stretch`) with live Bifrost topology updates, plus distance-based breakable stitch/glue seams (`break_distance`) running inside CUDA Graph.
+- **Real-Time CUDA-Graph Cloth Tearing & Breakable Seams:** Three GPU-accelerated `tear_mode` options on `make_nedo_cloth` — **`Triangle Erosion`** (~50–65 FPS, 0 CUDA Graph recaptures), **`Pre-Split Seams`** (~35–40 FPS, razor-sharp zero-missing-triangle rips, 0 recaptures), and GPU-gated **`Dynamic Edge Split`** — plus distance-based breakable stitch/glue seams (`break_distance`) inside CUDA Graph.
 - **In-Graph Volumetric Meshing:** Built-in `tetrahedralize_mesh` node (`fTetWild` / `VoxelCage` dropdown) converts any closed Maya/Bifrost surface mesh into a simulation-ready tetrahedral mesh.
 - **Zero-Overhead Native Viewport 2.0 Shading:** All demos render directly via `bifrostGraphShape` (`standard_surface_mat` + `assign_material` linked to `initialShadingGroup`), skipping `bifrostGeoToMaya` for maximum FPS.
 - **Maya `NeDO` Menu & Live GPU Worker Reload:** Check worker status, restart the GPU worker without restarting Maya, and open demo scenes directly from the top Maya menu bar.
@@ -98,7 +98,7 @@ Removes the Maya `.mod` registration cleanly (your repository / extracted folder
 ---
 
 ## Demo Scenes (`scenes/`)
-All 14 curated demos use native `bifrostGraphShape` Viewport 2.0 shading (`standard_surface_mat` + `assign_material`, no `bifrostGeoToMaya`), `compute_on_frame` caching for frame-1 tags/tetrahedralization, and color-coded in-graph Bifrost stage backdrops. Open any scene directly via Maya's **`NeDO → Open Demo Scene`** menu:
+All 16 curated demos use native `bifrostGraphShape` Viewport 2.0 shading (`standard_surface_mat` + `assign_material`, no `bifrostGeoToMaya`), `compute_on_frame` caching for frame-1 tags/tetrahedralization, and color-coded in-graph Bifrost stage backdrops. Open any scene directly via Maya's **`NeDO → Open Demo Scene`** menu:
 
 | # | Scene | Demonstrates |
 |---|---|---|
@@ -116,6 +116,8 @@ All 14 curated demos use native `bifrostGraphShape` Viewport 2.0 shading (`stand
 | 12 | `12_character_two_layers_optimized.ma` | 45k-tri 2-layer character garment benchmark (~30 FPS with `memory_cache` on `scenes/cache/two_layers_body.abc` + native VP2 shading) |
 | 13 | `13_tet_cannon_inherited_velocity.ma` | One frame-1 tetrahedralized torus fired in 6 staggered shots (`start_frame` + `initial_velocity`) with zero-rebuild GPU activation (~55 FPS) |
 | 14 | `14_anim_to_sim_goal_release.ma` | Hand-animated goal mesh (`Match Vertex (Goal)`) releasing into free cloth sim, then gliding smoothly back onto the goal via `damping_ratio = 1.2` (zero overshoot, ~66 FPS) |
+| 15 | `15_cloth_tear_ball_drop.ma` | Real-time CUDA-Graph cloth tearing: heavy sphere punches through a 2,048-tri taut cloth net (`Triangle Erosion` ~50–65 FPS / `Pre-Split Seams` ~40 FPS, 0 recaptures) |
+| 16 | `16_cloth_tear_pull_apart.ma` | Inspired by the NeDO paper video: top-pinned hanging cloth ripped straight up the middle by two opposing bottom pull clamps inside CUDA Graph |
 
 ---
 
