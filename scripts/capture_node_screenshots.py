@@ -119,71 +119,110 @@ def _run_capture_impl() -> None:
             pass
     _pump(200)
 
-    # Capture each node individually in a clean graph so it's centered & selected with Parameter Editor open
-    for name, vnn_type in NODES:
-        # Remove previous nodes cleanly
-        for ex in (cmds.vnnCompound(bg_shape, "/", listNodes=True) or []):
+    # Capture each node individually in a clean graph unless overview-only mode is set
+    if os.environ.get("NEDO_CAPTURE_OVERVIEW_ONLY", "0") != "1":
+        for name, vnn_type in NODES:
+            # Remove previous nodes cleanly
+            for ex in (cmds.vnnCompound(bg_shape, "/", listNodes=True) or []):
+                try:
+                    cmds.vnnCompound(bg_shape, "/", removeNode=ex)
+                except Exception:
+                    pass
+            _pump(150)
+
+            created = cmds.vnnCompound(bg_shape, "/", addNode=vnn_type)[0]
+            _pump(300)
+
+            # Select the node in the Bifrost Graph Editor so Parameter Editor shows its ports & UI groups
             try:
-                cmds.vnnCompound(bg_shape, "/", removeNode=ex)
+                cmds.vnnCompoundEditor(edit=True, selectNodes=[f"/{created}"], name="bifrostGraphEditorControl")
+            except Exception:
+                try:
+                    mel.eval(f'vnnCompoundEditor -e -sn "/{created}" bifrostGraphEditorControl;')
+                except Exception:
+                    pass
+            _pump(400)
+
+            # Frame All ('a' key) so the entire node is centered with comfortable padding
+            try:
+                for child in top.findChildren(QtWidgets.QWidget):
+                    if child.isVisible() and child.width() > 300 and child.height() > 300:
+                        ev_p = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a")
+                        ev_r = QtGui.QKeyEvent(QtCore.QEvent.KeyRelease, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a")
+                        QtWidgets.QApplication.sendEvent(child, ev_p)
+                        QtWidgets.QApplication.sendEvent(child, ev_r)
             except Exception:
                 pass
-        _pump(150)
+            top.repaint()
+            _pump(500)
 
-        created = cmds.vnnCompound(bg_shape, "/", addNode=vnn_type)[0]
-        _pump(300)
+            out_path = IMG_DIR / f"{name}.png"
+            pm = top.grab()
+            pm.save(str(out_path), "PNG")
+            _log(f"[CAPTURE] Saved {out_path} ({pm.width()}x{pm.height()})")
 
-        # Select the node in the Bifrost Graph Editor so Parameter Editor shows its ports & UI groups
+    # Capture a crisp, zoomed-in grouped overview with all 10 nodes arranged in 3 stage groups (5x2 grid)
+    for ex in (cmds.vnnCompound(bg_shape, "/", listNodes=True) or []):
         try:
-            cmds.vnnCompoundEditor(edit=True, selectNodes=[f"/{created}"], name="bifrostGraphEditorControl")
-        except Exception:
-            try:
-                mel.eval(f'vnnCompoundEditor -e -sn "/{created}" bifrostGraphEditorControl;')
-            except Exception:
-                pass
-        _pump(400)
-
-        # Frame All ('a' key) so the entire node is centered with comfortable padding
-        try:
-            for child in top.findChildren(QtWidgets.QWidget):
-                if child.isVisible() and child.width() > 300 and child.height() > 300:
-                    ev_p = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a")
-                    ev_r = QtGui.QKeyEvent(QtCore.QEvent.KeyRelease, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a")
-                    QtWidgets.QApplication.sendEvent(child, ev_p)
-                    QtWidgets.QApplication.sendEvent(child, ev_r)
+            cmds.vnnCompound(bg_shape, "/", removeNode=ex)
         except Exception:
             pass
-        top.repaint()
-        _pump(500)
+    _pump(200)
 
-        out_path = IMG_DIR / f"{name}.png"
-        pm = top.grab()
-        pm.save(str(out_path), "PNG")
-        _log(f"[CAPTURE] Saved {out_path} ({pm.width()}x{pm.height()})")
+    # 5 columns x 2 rows, grouped into Sources & Geometry | Constraints | Solver & Settings
+    layout = [
+        # Group 1: Sources & Geometry
+        ("make_nedo_cloth",        "BifrostGraph,Simulation::NeDO,make_nedo_cloth",        0,    0),
+        ("tetrahedralize_mesh",    "BifrostGraph,Simulation::NeDO,tetrahedralize_mesh",    0,    640),
+        ("make_nedo_tet",          "BifrostGraph,Simulation::NeDO,make_nedo_tet",          340,  0),
+        ("make_nedo_collider",     "BifrostGraph,Simulation::NeDO,make_nedo_collider",     340,  640),
+        # Group 2: Constraints
+        ("nedo_attach_constraint", "BifrostGraph,Simulation::NeDO,nedo_attach_constraint", 780,  0),
+        ("nedo_pin_constraint",    "BifrostGraph,Simulation::NeDO,nedo_pin_constraint",    780,  500),
+        ("nedo_stitch_constraint", "BifrostGraph,Simulation::NeDO,nedo_stitch_constraint", 1120, 0),
+        ("nedo_glue_constraint",   "BifrostGraph,Simulation::NeDO,nedo_glue_constraint",   1120, 500),
+        # Group 3: Solver & Settings
+        ("nedo_solver_settings",   "BifrostGraph,Simulation::NeDO,nedo_solver_settings",   1560, 0),
+        ("simulate_nedo",          "BifrostGraph,Simulation::NeDO,simulate_nedo",          1560, 640),
+    ]
+    for name, vnn_type, x, y in layout:
+        node = cmds.vnnCompound(bg_shape, "/", addNode=vnn_type)[0]
+        cmds.vnnNode(bg_shape, f"/{node}", setMetaData=("LayoutPos", f"{x} {y}"))
 
-    # Also capture an overview graph with all 10 nodes
-    existing = cmds.vnnCompound(bg_shape, "/", listNodes=True) or []
-    for ex in existing:
-        if ex not in ("input", "output"):
-            try:
-                cmds.vnnCompound(bg_shape, "/", removeNode=ex)
-            except Exception:
-                pass
-    for name, vnn_type in NODES:
-        cmds.vnnCompound(bg_shape, "/", addNode=vnn_type)
+    # Deselect all nodes and hide the Parameters/Info dock so the graph canvas fills 100% of the window
+    try:
+        cmds.vnnCompoundEditor(edit=True, selectNodes=[], name="bifrostGraphEditorControl")
+    except Exception:
+        pass
+
+    top.resize(2000, 1080)
+    _pump(400)
+    for dock in top.findChildren(QtWidgets.QDockWidget):
+        title = (dock.windowTitle() or "").lower()
+        if "parameter" in title or "info" in title:
+            dock.hide()
+    for sp in top.findChildren(QtWidgets.QSplitter):
+        if sp.orientation() == QtCore.Qt.Horizontal and sp.count() >= 2:
+            sp.setSizes([2000, 0])
     _pump(500)
+
+    # Frame all nodes tightly ('a' key)
     try:
         for child in top.findChildren(QtWidgets.QWidget):
-            if child.isVisible() and child.width() > 300 and child.height() > 300:
+            if child.isVisible() and child.width() > 600 and child.height() > 400:
                 ev_p = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a")
                 ev_r = QtGui.QKeyEvent(QtCore.QEvent.KeyRelease, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a")
                 QtWidgets.QApplication.sendEvent(child, ev_p)
                 QtWidgets.QApplication.sendEvent(child, ev_r)
     except Exception:
         pass
-    _pump(500)
+    top.repaint()
+    _pump(700)
+
     ov_path = IMG_DIR / "nedo_nodes_overview.png"
-    top.grab().save(str(ov_path), "PNG")
-    _log(f"[CAPTURE] Saved {ov_path}")
+    pm = top.grab()
+    pm.save(str(ov_path), "PNG")
+    _log(f"[CAPTURE] Saved {ov_path} ({pm.width()}x{pm.height()})")
 
 
 if __name__ == "__main__":
