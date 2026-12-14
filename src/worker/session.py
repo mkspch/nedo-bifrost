@@ -1631,7 +1631,7 @@ def _build_cloth_domain(
             stitch_specs.append({
                 "indices": ps["stitch_indices"],
                 "ratios": ps["stitch_ratios"],
-                "stiffness": 600.0,
+                "stiffness": 250.0,
                 "break_distances": ps["stitch_break_distances"],
                 "weight_key": "",
                 "weights": None,

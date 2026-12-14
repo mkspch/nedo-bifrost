@@ -220,8 +220,8 @@ def build_presplit_tear_mesh(
             bond_pairs.add(pair)
             stitch_idx_list.append([pair[0], pair[1], pair[1]])
             tw = float(np.clip(tear_weights_np[orig_v], 0.05, 100.0)) if (tear_weights_np is not None and len(tear_weights_np) == n_orig) else 1.0
-            # Calibrate break gap so bonds hold tight under normal drape & snap cleanly under peak tension
-            brk_m = max(0.0015, float(v_avg_edge[orig_v]) * stretch_factor * 0.25 * tw)
+            # Resolution-independent break gap directly proportional to (tear_stretch - 1.0)
+            brk_m = max(1e-5, float(v_avg_edge[orig_v]) * stretch_factor * 0.08 * tw)
             stitch_brk_list.append(brk_m)
 
     orig_ids_arr = np.asarray(new_orig_id, dtype=np.int64)
