@@ -44,8 +44,8 @@ A native-feeling **Autodesk Maya / Bifrost** integration of **[NeDO (Neural Defo
 If you are running one of the supported Maya + Bifrost combinations below, no C++ compiler is needed:
 
 1. Download the matching archive from the **[GitHub Releases](../../releases)** page and extract it anywhere (e.g. `C:\Tools\NeDO-Bifrost`):
-   - **`NeDO-Bifrost-v1.1.0-Maya2027.2-Bifrost3.3.0.16-win64.zip`** *(Maya 2027.2 + Bifrost 3.3.0.16)*
-   - **`NeDO-Bifrost-v1.1.0-Maya2027.2-Bifrost3.2.0.8-win64.zip`** *(Maya 2027.2 + Bifrost 3.2.0.8)*
+   - **`NeDO-Bifrost-v1.1.0-Maya2027-Bifrost3.3.0.16-win64.zip`** *(Maya 2027 + Bifrost 3.3.0.16)*
+   - **`NeDO-Bifrost-v1.1.0-Maya2027-Bifrost3.2.0.8-win64.zip`** *(Maya 2027 + Bifrost 3.2.0.8)*
    - **`NeDO-Bifrost-v1.1.0-Maya2026-Bifrost3.3.0.16-win64.zip`** *(Maya 2026 + Bifrost 3.3.0.16)*
 2. Open PowerShell in the extracted folder and run:
    ```powershell
