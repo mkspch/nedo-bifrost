@@ -28,7 +28,10 @@ A native-feeling **Autodesk Maya / Bifrost** integration of **[NeDO (Neural Defo
 ## Requirements
 - **Windows 10 / 11 (x64)**
 - **Autodesk Maya** with **Bifrost** installed:
-  - **Prebuilt binary release:** Built for **Maya 2027.2 + Bifrost 3.2.0.8**
+  - **Prebuilt binary releases (`v1.1.0`):**
+    - **Maya 2027.2 + Bifrost 3.3.0.16**
+    - **Maya 2027.2 + Bifrost 3.2.0.8**
+    - **Maya 2026 + Bifrost 3.3.0.16**
   - **Building from source:** Supported on **Maya 2025 / 2026 / 2027** (any installed Bifrost SDK)
 - **NVIDIA GPU** with CUDA 12.x driver (RTX 30/40/50 series recommended)
 - **Git** (for cloning upstream `zhojyu/nedo` during runtime setup)
@@ -37,10 +40,13 @@ A native-feeling **Autodesk Maya / Bifrost** integration of **[NeDO (Neural Defo
 
 ## Installation
 
-### Option A — Prebuilt Binary Release (Maya 2027.2 + Bifrost 3.2.0.8)
-If you are running **Maya 2027.2 with Bifrost 3.2.0.8**, no C++ compiler is needed:
+### Option A — Prebuilt Binary Releases (Maya 2027.2 & Maya 2026)
+If you are running one of the supported Maya + Bifrost combinations below, no C++ compiler is needed:
 
-1. Download **`NeDO-Bifrost-v1.0.0-Maya2027.2-Bifrost3.2.0.8-win64.zip`** from the **[GitHub Releases](../../releases)** page and extract it anywhere (e.g. `C:\Tools\NeDO-Bifrost`).
+1. Download the matching archive from the **[GitHub Releases](../../releases)** page and extract it anywhere (e.g. `C:\Tools\NeDO-Bifrost`):
+   - **`NeDO-Bifrost-v1.1.0-Maya2027.2-Bifrost3.3.0.16-win64.zip`** *(Maya 2027.2 + Bifrost 3.3.0.16)*
+   - **`NeDO-Bifrost-v1.1.0-Maya2027.2-Bifrost3.2.0.8-win64.zip`** *(Maya 2027.2 + Bifrost 3.2.0.8)*
+   - **`NeDO-Bifrost-v1.1.0-Maya2026-Bifrost3.3.0.16-win64.zip`** *(Maya 2026 + Bifrost 3.3.0.16)*
 2. Open PowerShell in the extracted folder and run:
    ```powershell
    .\scripts\install.ps1
@@ -128,9 +134,9 @@ All 16 curated demos use native `bifrostGraphShape` Viewport 2.0 shading (`stand
 
 ## Packaging a GitHub Release
 ```powershell
-.\scripts\package_release.ps1 -Version "1.0.0" -MayaTag "Maya2027.2-Bifrost3.2.0.8"
+.\scripts\package_release.ps1 -Version "1.1.0" -MayaTag "Maya2027.2-Bifrost3.3.0.16"
 ```
-Creates a lightweight `dist/NeDO-Bifrost-v1.0.0-Maya2027.2-Bifrost3.2.0.8-win64.zip` ready to upload to GitHub Releases.
+Creates a lightweight `dist/NeDO-Bifrost-v1.1.0-Maya2027.2-Bifrost3.3.0.16-win64.zip` ready to upload to GitHub Releases.
 
 ---
 
