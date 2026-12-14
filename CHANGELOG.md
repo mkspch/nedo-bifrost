@@ -4,7 +4,7 @@ All notable changes to **NeDO for Maya Bifrost** are documented in this file.
 
 ## [1.1.0] — 2026-12-14
 
-### Why This Architecture?
+### Architecture
 The public upstream `zhojyu/nedo` repository is a simplified release containing the core neural optimizer, base elasticity, contact, and stitches — it does not include the experimental cloth-tearing or fracture scripts shown in the NeDO paper videos. Because NeDO's local graph neural network is topology-agnostic (no retraining needed for fracture), tearing is handled in the physics wrapper around the solver.
 
 In **v1.0.0**, dynamic mesh resizing disabled CUDA Graph capture and triggered 300–800 ms solver rebuilds (~5–12 FPS). In **v1.1.0**, tearing operates **in-place on fixed-capacity GPU buffers** so CUDA Graph capture stays active across the entire simulation (**5×–10× speedup**, 0 recaptures, ~2 ms frame-1 reset).
