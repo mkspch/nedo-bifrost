@@ -75,7 +75,9 @@ An array of simulated volumetric meshes corresponding to all active tetrahedral 
 
 ##### `diagnostic_geo`
 
-Optional diagnostic geometry emitted by the solver for debugging.
+Diagnostic output array emitted by the solver:
+- **Visual Surface Heatmap (`nedo_solver_settings -> Diagnostics -> diagnostic_display != Off`):** Outputs the simulated cloth/tet meshes shaded with a smooth **Blue -> Cyan -> Green -> Yellow -> Red** heatmap (`Strain / Stretch`, `Contact Force`, `Bending / Creases`, `Constraint Tension`, or `Velocity / Speed`). Connect directly to `output` or a Bifrost **`terminal`** node's **`diagnostic`** (`D`) port to inspect live in Viewport 2.0. The corresponding per-vertex float property (`nedo_strain`, `nedo_contact_force`, `nedo_bending`, `nedo_constraint_tension`, or `nedo_speed`) is also written onto `cloth_mesh` / `tet_mesh` for use with Bifrost's **`point_scope`**.
+- **Scalar Timing & Energy Metrics (`nedo_metrics` sub-object + top-level properties on `diagnostic_geo[0]`):** View directly inside Bifrost's **Data Browser** under `diagnostic_geo -> #0 -> nedo_metrics` (`step_ms`, `fps`, `cached_hit`, plus `energy_total`, `energy_elastic`, `energy_bending`, `energy_contact`, `energy_stitch` when `compute_energy` is enabled), or read with `get_from_array (0)` -> `get_property` (`nedo_step_ms`, `nedo_fps`, `nedo_energy_total`, etc.).
 
 ---
 
@@ -138,6 +140,18 @@ Self-collision standoff thickness between cloth layers or soft bodies in **scene
 
 Penalty stiffness separating self-colliding cloth or soft-body layers (default `1000.0`).
 
+##### `override_self_collision_friction`
+
+When enabled, overrides cloth-to-cloth / layer-to-layer self-collision friction independently from body/collider friction using `self_collision_friction`. Useful for letting multi-layer garments slide smoothly over each other while still gripping the character's skin.
+
+##### `self_collision_friction`
+
+Friction coefficient applied specifically to self-collision contacts when `override_self_collision_friction` is enabled (`0.0` = slippery silk-on-silk, `0.2` = default, `1.0` = high grip).
+
+##### `rest_exclusion_radius`
+
+Rest-pose distance threshold in **scene units (cm in Maya)** below which nearby vertices/primitives in the undeformed start pose are excluded from self-collision (`0.0` = disabled). Set to `0.2 - 0.5` cm on densely packed features (such as soft-body spikes or tightly stacked garment seams) to prevent false self-collision jitter on frame 1.
+
 ##### `collider_sign_mode`
 
 Controls how the GPU collider determines whether a simulated vertex is inside or outside a collider mesh:
@@ -165,6 +179,27 @@ Scale factor converting Maya scene units to SI meters (default `0.01` for Maya's
 ##### `weights_path`
 
 Optional path to a custom NeDO `.pt` neural optimizer checkpoint. Leave empty to use the bundled pretrained weights automatically.
+
+##### `diagnostic_display`
+
+Selects a live per-vertex visual diagnostic heatmap rendered directly onto `simulate_nedo.diagnostic_geo` (**Blue -> Cyan -> Green -> Yellow -> Red**) and written as a per-point property onto `cloth_mesh` / `tet_mesh` (for `point_scope`):
+
+- **`Off`** *(default)* — Zero overhead; `diagnostic_geo` emits only the lightweight scalar timing/energy metadata object.
+- **`Strain / Stretch`** — Visualizes per-vertex max edge stretch/compression (`nedo_strain`, `0.0` = rest, `0.35` = 35% stretched). Ideal for tuning `tear_stretch` and spotting over-stretched panels.
+- **`Contact Force`** — Visualizes per-vertex body and self-collision contact penalty force (`nedo_contact_force`). Pinpoints exact collision and pinching hotspots.
+- **`Bending / Creases`** — Visualizes per-vertex fold/crease curvature across adjacent cloth triangles (`nedo_bending`, `0.0` = flat, `1.0` = 90° fold, `2.0` = 180° crease). Ideal for tuning `bend_stiffness`.
+- **`Constraint Tension`** — Visualizes per-vertex pull force from stitches, glue bonds, `Pre-Split Seams` welds, and attach constraints (`nedo_constraint_tension`). Ideal for tuning `break_distance` and attach stiffness.
+- **`Velocity / Speed`** — Visualizes per-vertex speed in scene units/sec (`nedo_speed`).
+
+Changing `diagnostic_display` or `diagnostic_range` never resets the simulation.
+
+##### `diagnostic_range`
+
+Maximum value mapped to full **Red** on the visual diagnostic heatmap (`0.0` = auto-scale per frame with a sensible floor, or enter a fixed threshold such as `0.35` for 35% strain).
+
+##### `compute_energy`
+
+When enabled, evaluates the solver's scalar potential energy terms at the end of each frame (`nedo_energy_total`, `nedo_energy_elastic`, `nedo_energy_bending`, `nedo_energy_contact`, `nedo_energy_stitch`), attaches them to `diagnostic_geo[0]`, and logs a 1-line summary to Maya's Output Window. Leave disabled during normal playback for maximum speed.
 
 ##### `enable_cuda_graph`
 
@@ -243,15 +278,7 @@ Coefficient of friction between the cloth and colliders (and cloth-to-cloth self
 
 ##### `enable_tearing`
 
-Enables real-time GPU cloth tearing during simulation. When `true`, cloth edges or triangles stretched beyond `tear_stretch` tear live and continue simulating the ripped fabric inside CUDA Graph.
-
-##### `tear_mode`
-
-Selects the GPU tearing algorithm when `enable_tearing` is enabled:
-
-- **`Triangle Erosion`** *(default, fastest — ~60–75 FPS)* — Zeroes `face_area` and adjacent `bending_weight` in-place on GPU with **zero CUDA Graph recaptures** and zero extra vertices, then hides eroded triangles from the output mesh once per frame. Best for dense meshes and maximum framerate.
-- **`Pre-Split Seams`** *(clean rip — ~35–60 FPS)* — On frame 1, un-welds tearable edges into coincident triangle corners coupled by high-stiffness breakable weld bonds. Snaps bonds in-place on GPU with **zero CUDA Graph recaptures** and **zero missing triangles**. Tip: paint `tear_weights > 5.0` outside the tear zone to keep vertex count minimal.
-- **`Dynamic Edge Split`** *(legacy)* — Dynamically duplicates vertices on overstretched edges. Keeps CUDA Graph active on all non-tearing frames via a 0.05 ms GPU stretch gate.
+Enables dynamic edge-splitting cloth tearing during simulation. When `true`, any cloth edge stretched beyond `tear_stretch` splits the mesh topology live and continues simulating the ripped fabric.
 
 ##### `tear_stretch`
 
@@ -354,6 +381,10 @@ Optional per-vertex weight map (`array<float>`) multiplying `stiffness` (average
 
 Optional array of 3D rest-state vertex positions (in scene units) for the undeformed reference tetrahedra. Leave empty to use the start-frame mesh pose.
 
+##### `surface_only_output`
+
+When enabled, strips all interior tetrahedral vertices on output and returns **only the exterior boundary surface mesh** (while still simulating the full volumetric tetrahedral mesh on the GPU). Cuts Maya/Bifrost viewport geometry transfer, normal calculation, and disk cache size by **30-60%** with zero change to the physics.
+
 #### Outputs
 
 ##### `tet_source`
@@ -400,10 +431,6 @@ Surface collision offset in **scene units (cm in Maya)** added on top of `nedo_s
 ##### `friction`
 
 Surface friction coefficient for cloth/soft bodies sliding against this collider (`0.0` = ice/frictionless, `0.6` = default fabric-on-skin/floor, `1.0` = high grip).
-
-##### `initial_velocity`
-
-Optional constant velocity vector (`cm/s`, default `(0, 0, 0)`) for conveyor-belt or moving-surface collision effects on static collider meshes.
 
 #### Outputs
 
@@ -472,19 +499,29 @@ Flat array of 0-based tetrahedral vertex indices (`4 * num_tets` integers), also
 
 Hard-pins selected vertices of a cloth or soft-body mesh so they cannot move freely.
 
-Pins can either lock vertices in place at their start-frame positions, follow an animated `target_geometry` mesh, or follow explicit per-frame `target_positions`.
+Pins can lock vertices in place at their start-frame positions, follow an animated `target_geometry` mesh, or follow explicit per-frame `target_positions`.
 
-> **Tip — Dynamic Pin Release:** Connect an animated `array<float>` (`1.0` = pinned, `0.0` = released) into **`Weight Maps -> weights`** to release pinned vertices mid-simulation without breaking CUDA Graph capture.
+> **Tip (Direct Component Tag Wiring):** Wire your source mesh into `geometry` and type a Maya Component Tag name (for example `pin_mast`) into `component_tag`. NeDO automatically resolves `target_domain`, `source_index`, and the tagged vertex indices with no extra `get_component_tag` nodes required.
+
+> **Tip (Dynamic Pin Release):** Connect an animated `array<float>` (`1.0` = pinned, `0.0` = released) into **`Weight Maps -> weights`** to release pinned vertices mid-simulation without breaking CUDA Graph capture.
 
 #### Inputs
+
+##### `geometry`
+
+Optional source mesh to pin. Wiring a mesh here visually shows which object is constrained, automatically resolves `target_domain` and `source_index`, and supplies the mesh for `component_tag` lookup.
 
 ##### `enable`
 
 Enables or disables this pin constraint.
 
+##### `component_tag`
+
+Optional Maya Component Tag or Bifrost point tag name (for example `pin_mast` or `point_pin_mast_tag`). Used automatically when `vertex_indices` is empty.
+
 ##### `vertex_indices`
 
-Array of 0-based vertex indices on the simulated mesh to pin. In Maya, you can create a Component Tag on your mesh, read its indices in Bifrost, and wire them directly here.
+Optional explicit array of 0-based vertex indices on the simulated mesh to pin. Overrides `component_tag` when non-empty.
 
 ##### `target_geometry`
 
@@ -496,15 +533,15 @@ Optional explicit array of 3D target positions (in scene units, same length as `
 
 ##### `weights`
 
-Optional animated per-vertex weight array (`array<float>`, matching `vertex_indices` length or full mesh vertex count). `1.0` keeps the vertex pinned; animating a weight to `0.0` dynamically releases the vertex mid-simulation inside CUDA Graph! Leave empty for permanent hard pins.
+Optional animated per-vertex weight array (`array<float>`, matching `vertex_indices` length or full mesh vertex count). `1.0` keeps the vertex pinned; animating a weight to `0.0` dynamically releases the vertex mid-simulation inside CUDA Graph. Leave empty for permanent hard pins.
 
 ##### `target_domain`
 
-Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**.
+Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**. Automatically detected when `geometry` is wired.
 
 ##### `source_index`
 
-0-based index of the source mesh within the chosen domain (for multi-source scenes). Leave at `0` when you have a single cloth or soft-body source.
+0-based index of the source mesh within the chosen domain (for multi-source scenes). Automatically detected when `geometry` is wired; leave at `0` for single-source scenes.
 
 #### Outputs
 
@@ -521,11 +558,17 @@ The packaged constraint array. Connect directly to `simulate_nedo.constraints`.
 
 Softly attaches selected vertices of a cloth or soft-body mesh to their closest points on an animated `target_geometry` (or to their start-frame positions if no target is connected) using spring energy.
 
-Unlike `nedo_pin_constraint` (which overrides positions rigidly), `nedo_attach_constraint` allows elastic compliance controlled by `stiffness`.
+Unlike `nedo_pin_constraint` (which overrides positions rigidly), `nedo_attach_constraint` allows elastic compliance controlled by `stiffness`. Enable `diagnostic_display = Constraint Tension` on `nedo_solver_settings` to visualize live attach spring strands colored by tension in the viewport.
 
-> **Tip — Dynamic Detach / Falloff:** Connect an animated `array<float>` (`0.0` to `1.0`) into **`Weight Maps -> weights`** to soften or detach vertices procedurally every frame inside CUDA Graph.
+> **Tip (Direct Component Tag Wiring):** Wire your simulated mesh into `geometry` and type a Maya Component Tag name (for example `left_clamp`) into `component_tag`. NeDO automatically resolves `target_domain`, `source_index`, and the tagged vertex indices with no extra `get_component_tag` nodes required.
+
+> **Tip (Dynamic Detach / Falloff):** Connect an animated `array<float>` (`0.0` to `1.0`) into **`Weight Maps -> weights`** to soften or detach vertices procedurally every frame inside CUDA Graph.
 
 #### Inputs
+
+##### `geometry`
+
+Optional simulated source mesh to attach. Wiring a mesh here makes the graph self-documenting, automatically resolves `target_domain` and `source_index`, and supplies the mesh for `component_tag` lookup.
 
 ##### `enable`
 
@@ -535,12 +578,16 @@ Enables or disables this attachment constraint.
 
 Controls how source vertices bind to `target_geometry`:
 
-- **`Closest Surface`** *(default)* — On `start_frame`, each vertex binds to its closest triangle (barycentric coordinates + local offset) on `target_geometry` (or collider if no target is wired). Ideal for attaching cloth to character bodies or clamps.
-- **`Match Vertex (Goal)`** — 1:1 Maya nCloth *Input Mesh Attract* / Vellum *Pin to Target* mode: vertex `i` tracks vertex `i` of an animated `target_geometry` mesh directly! Leave `vertex_indices` empty to track the entire mesh, and animate `Weight Maps -> weights` (`1.0 → 0.0`) to smoothly hand off from hand-keyframed animation into full NeDO physics.
+- **`Closest Surface`** *(default)*: On `start_frame`, each vertex binds to its closest triangle (barycentric coordinates + local offset) on `target_geometry` (or collider if no target is wired). Ideal for attaching cloth to character bodies or clamps.
+- **`Match Vertex (Goal)`**: 1:1 Maya nCloth *Input Mesh Attract* / Vellum *Pin to Target* mode where vertex `i` tracks vertex `i` of an animated `target_geometry` mesh directly. Leave `vertex_indices` and `component_tag` empty to track the entire mesh, and animate `Weight Maps -> weights` (`1.0 -> 0.0`) to hand off smoothly from keyframed animation into full NeDO physics.
+
+##### `component_tag`
+
+Optional Maya Component Tag or Bifrost point tag name (for example `left_clamp` or `point_left_clamp_tag`). Used automatically when `vertex_indices` is empty.
 
 ##### `vertex_indices`
 
-Array of 0-based vertex indices on the simulated mesh to attach.
+Optional explicit array of 0-based vertex indices on the simulated mesh to attach. Overrides `component_tag` when non-empty.
 
 ##### `target_geometry`
 
@@ -552,11 +599,7 @@ Spring stiffness pulling the attached vertices toward their target positions (de
 
 ##### `damping_ratio`
 
-Mass-normalized relative-velocity damping ratio (Kelvin-Voigt / Vellum-style damping, default `0.0`). Damps motion **relative to the moving target** (`v_sim - v_goal`) inside CUDA Graph without causing moving targets to lag:
-- `0.0` — Undamped spring (default, backward compatible).
-- `0.5` — Light bounce, settles quickly.
-- `1.0` — **Critically damped**: fastest convergence to the target with **zero overshoot**.
-- `1.2 – 2.0` — Overdamped, silky ease-in glide into the goal.
+Critical velocity damping ratio (`0.0` to `2.0`, default `0.0`) opposing relative velocity between each attached vertex and its moving target. Values around `0.5 - 1.0` smoothly settle `Match Vertex (Goal)` handoffs without elastic overshoot or ringing.
 
 ##### `max_distance`
 
@@ -568,11 +611,11 @@ Optional animated per-vertex weight array (`array<float>`, matching `vertex_indi
 
 ##### `target_domain`
 
-Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**.
+Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**. Automatically detected when `geometry` is wired.
 
 ##### `source_index`
 
-0-based index of the source mesh within the chosen domain. Leave at `0` for single-source scenes.
+0-based index of the source mesh within the chosen domain. Automatically detected when `geometry` is wired; leave at `0` for single-source scenes.
 
 #### Outputs
 
@@ -589,15 +632,32 @@ The packaged constraint array. Connect directly to `simulate_nedo.constraints`.
 
 Stitches pairs of vertices (or vertex-to-edge pairs) together across cloth panels to form seams, with optional breakable tearing (`break_distance`) and animated procedural unzipping (`Weight Maps -> weights`, `1.0` = stitched, `0.0` = open) running inside CUDA Graph.
 
+Enable `diagnostic_display = Constraint Tension` on `nedo_solver_settings` to visualize live stitch seams as colored strands in the viewport as they stretch and break.
+
 #### Inputs
+
+##### `geometry`
+
+Optional fan-in port accepting the cloth or soft-body meshes to sew in `Auto Proximity` mode. Wiring meshes here visually shows which panels are stitched and limits proximity search to those sources. Leave empty in `Auto Proximity` mode to sew all sources/islands in the domain.
 
 ##### `enable`
 
 Enables or disables this stitch constraint.
 
+##### `stitch_mode`
+
+Controls how stitch pairs are defined:
+
+- **`Manual Indices`** *(default)*: Uses the explicit `vertex_indices` array (2-index vertex pairs or 3-index vertex-to-edge triplets).
+- **`Auto Proximity`**: Automatically finds and stitches nearby vertices across separate sources or disconnected cloth panels within `stitch_radius` on frame 1 using a single node.
+
+##### `stitch_radius`
+
+Maximum search distance in **scene units (cm in Maya)** for `Auto Proximity` mode (default `1.0` cm). Ignored in `Manual Indices` mode.
+
 ##### `vertex_indices`
 
-Flat array of vertex indices defining the stitches:
+Flat array of vertex indices defining the stitches in `Manual Indices` mode:
 - **2-index pairs** (`[a0, b0, a1, b1, ...]`): vertex-to-vertex stitches (e.g. via Bifrost `interleave_array` of two seam edge lists).
 - **3-index triplets** (`[v0, e0a, e0b, ...]`): vertex-to-edge stitches weighted by `edge_ratios`.
 
@@ -619,11 +679,11 @@ Optional animated per-stitch weight array (`array<float>`, one per stitch pair/t
 
 ##### `target_domain`
 
-Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**.
+Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**. Automatically detected when `geometry` is wired.
 
 ##### `source_index`
 
-0-based index of the source mesh within the chosen domain. Leave at `0` for single-source scenes.
+0-based index of the source mesh within the chosen domain (used in `Manual Indices` mode). Leave at `0` for single-source scenes.
 
 #### Outputs
 
@@ -638,17 +698,30 @@ The packaged constraint array. Connect directly to `simulate_nedo.constraints`.
 
 ![nedo_glue_constraint in Bifrost Graph Editor](images/nedo_glue_constraint.png)
 
-Automatically detects nearby vertex pairs between two cloth or soft-body sources on the start frame and glues them together with optional breakable springs (`break_distance`) and animated per-vertex peeling/release (`Weight Maps -> weights` on `source_index_a`) running inside CUDA Graph.
+Automatically detects nearby vertex pairs across cloth or soft-body pieces on the start frame and glues them together with optional breakable springs (`break_distance`) and animated per-vertex peeling/release (`Weight Maps -> weights`) running inside CUDA Graph.
+
+Enable `diagnostic_display = Constraint Tension` on `nedo_solver_settings` (and toggle the `D` diagnostic terminal switch) to visualize all intact glue bonds as live colored strands in the viewport, making it easy to tune `glue_radius` on frame 1 and watch bonds break during playback.
 
 #### Inputs
+
+##### `geometry`
+
+Optional fan-in port accepting the meshes to glue together. Wiring pieces here makes the graph self-documenting, automatically detects `target_domain`, and limits auto-glue to the wired pieces. Leave empty in `All Sources (Auto)` mode to glue all touching sources and disconnected mesh islands in the domain.
 
 ##### `enable`
 
 Enables or disables this glue constraint.
 
+##### `glue_mode`
+
+Controls which pieces are glued together on frame 1:
+
+- **`All Sources (Auto)`** *(default)*: Automatically glues every touching pair of sources **and** any disconnected mesh islands/shards (such as a Voronoi-shattered wall merged into one mesh) within `glue_radius` using a single node. No manual `source_index_a` / `source_index_b` wiring required.
+- **`Source Pair (A <-> B)`**: Glues only vertices between `source_index_a` and `source_index_b`.
+
 ##### `glue_radius`
 
-Maximum distance in **scene units (cm in Maya)** between vertices of `source_index_a` and `source_index_b` on the start frame to create a glue bond (default `1.0` cm).
+Maximum distance in **scene units (cm in Maya)** between vertices of different sources or islands on the start frame to create a glue bond (default `1.0` cm).
 
 ##### `stiffness`
 
@@ -660,19 +733,19 @@ Distance in **scene units (cm in Maya)** beyond which a glue bond breaks permane
 
 ##### `source_index_a`
 
-0-based index of the first source mesh to glue (default `0`).
+0-based index of the first source mesh to glue (only used when `glue_mode` is `Source Pair (A <-> B)`, default `0`).
 
 ##### `source_index_b`
 
-0-based index of the second source mesh to glue (default `1`).
+0-based index of the second source mesh to glue (only used when `glue_mode` is `Source Pair (A <-> B)`, default `1`).
 
 ##### `weights`
 
-Optional animated per-vertex weight array (`array<float>`, matching `source_index_a` vertex count) multiplying glue bond stiffness every frame inside CUDA Graph. Animate weights from `1.0` to `0.0` (e.g. via a moving Bifrost volume/field) to dynamically peel or break glue bonds!
+Optional animated per-vertex weight array (`array<float>`, matching `source_index_a` vertex count) multiplying glue bond stiffness every frame inside CUDA Graph. Animate weights from `1.0` to `0.0` (e.g. via a moving Bifrost volume/field) to dynamically peel or break glue bonds.
 
 ##### `target_domain`
 
-Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**.
+Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**. Automatically detected when `geometry` is wired.
 
 #### Outputs
 

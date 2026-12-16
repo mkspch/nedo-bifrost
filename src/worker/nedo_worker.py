@@ -212,6 +212,7 @@ class WorkerServer:
                     ext_drag_tet=arrays.get("ext_drag_tet"),
                     force_reset=bool(meta.get("force_reset", False)),
                     extra_arrays=arrays,
+                    diagnostic_display=str(meta.get("diagnostic_display", "Off")),
                 )
                 pos_bytes = np.ascontiguousarray(pos, dtype=np.float32).tobytes()
                 vel_bytes = np.ascontiguousarray(vel, dtype=np.float32).tobytes()
@@ -220,20 +221,54 @@ class WorkerServer:
                     if faces_out is not None and len(faces_out) > 0
                     else b""
                 )
-                out_json = json.dumps({
+                tet_faces_out = sess.last_tet_faces
+                tet_faces_bytes = (
+                    np.ascontiguousarray(tet_faces_out, dtype=np.int32).tobytes()
+                    if tet_faces_out is not None and len(tet_faces_out) > 0
+                    else b""
+                )
+                diag_vals_out = sess.last_diag_values
+                diag_bytes = (
+                    np.ascontiguousarray(diag_vals_out, dtype=np.float32).tobytes()
+                    if diag_vals_out is not None and len(diag_vals_out) > 0
+                    else b""
+                )
+                sp_out = sess.last_diag_strand_pts
+                sp_bytes = (
+                    np.ascontiguousarray(sp_out, dtype=np.float32).tobytes()
+                    if sp_out is not None and len(sp_out) > 0
+                    else b""
+                )
+                sv_out = sess.last_diag_strand_vals
+                sv_bytes = (
+                    np.ascontiguousarray(sv_out, dtype=np.float32).tobytes()
+                    if sv_out is not None and len(sv_out) > 0
+                    else b""
+                )
+                out_payload = {
                     "num_vertices": int(len(pos)),
                     "pos_nbytes": len(pos_bytes),
                     "vel_nbytes": len(vel_bytes),
                     "faces_nbytes": len(faces_bytes),
+                    "tet_faces_nbytes": len(tet_faces_bytes),
+                    "diag_nbytes": len(diag_bytes),
+                    "strand_pts_nbytes": len(sp_bytes),
+                    "strand_vals_nbytes": len(sv_bytes),
                     "cloth_counts": c_counts,
                     "cloth_face_counts": cf_counts,
                     "tet_counts": (
-                        sess.hybrid_domain.tet_counts if sess.hybrid_domain
-                        else (sess.tet_domain.vertex_counts if sess.tet_domain else [])
+                        list(sess.last_tet_counts) if sess.last_tet_counts else (
+                            sess.hybrid_domain.tet_counts if sess.hybrid_domain
+                            else (sess.tet_domain.vertex_counts if sess.tet_domain else [])
+                        )
                     ),
-                }).encode("utf-8")
+                    "tet_face_counts": list(sess.last_tet_face_counts),
+                }
+                if sess.last_diagnostics:
+                    out_payload.update(sess.last_diagnostics)
+                out_json = json.dumps(out_payload).encode("utf-8")
                 out_bin_off = (len(out_json) + 63) & ~63
-                out_bin_size = len(pos_bytes) + len(vel_bytes) + len(faces_bytes)
+                out_bin_size = len(pos_bytes) + len(vel_bytes) + len(faces_bytes) + len(tet_faces_bytes) + len(diag_bytes) + len(sp_bytes) + len(sv_bytes)
                 if shm is None or out_bin_off + out_bin_size > self._shm_size:
                     raise RuntimeError(f"Shared memory too small: need {out_bin_off + out_bin_size}, have {self._shm_size}")
                 shm[:len(out_json)] = out_json
@@ -242,6 +277,18 @@ class WorkerServer:
                 if faces_bytes:
                     f_off = out_bin_off + len(pos_bytes) + len(vel_bytes)
                     shm[f_off:f_off + len(faces_bytes)] = faces_bytes
+                if tet_faces_bytes:
+                    tf_off = out_bin_off + len(pos_bytes) + len(vel_bytes) + len(faces_bytes)
+                    shm[tf_off:tf_off + len(tet_faces_bytes)] = tet_faces_bytes
+                if diag_bytes:
+                    d_off = out_bin_off + len(pos_bytes) + len(vel_bytes) + len(faces_bytes) + len(tet_faces_bytes)
+                    shm[d_off:d_off + len(diag_bytes)] = diag_bytes
+                if sp_bytes:
+                    sp_off = out_bin_off + len(pos_bytes) + len(vel_bytes) + len(faces_bytes) + len(tet_faces_bytes) + len(diag_bytes)
+                    shm[sp_off:sp_off + len(sp_bytes)] = sp_bytes
+                if sv_bytes:
+                    sv_off = out_bin_off + len(pos_bytes) + len(vel_bytes) + len(faces_bytes) + len(tet_faces_bytes) + len(diag_bytes) + len(sp_bytes)
+                    shm[sv_off:sv_off + len(sv_bytes)] = sv_bytes
                 return struct.pack(
                     RESP_FMT, MAGIC, VERSION, STATUS_OK, 0,
                     len(out_json), out_bin_off, out_bin_size, float(ms), 1 if hit else 0,

@@ -26,7 +26,7 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_solver\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Quality & Stepping\",\n                \"items\": [\n                    {\n                        \"port\": \"substeps\"\n                    },\n                    {\n                        \"port\": \"iterations\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Forces\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_gravity\"\n                    },\n                    {\n                        \"port\": \"gravity\"\n                    },\n                    {\n                        \"port\": \"damping\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Collisions\",\n                \"items\": [\n                    {\n                        \"port\": \"collision_thickness\"\n                    },\n                    {\n                        \"port\": \"collision_stiffness\"\n                    },\n                    {\n                        \"port\": \"enable_self_collision\"\n                    },\n                    {\n                        \"port\": \"self_collision_thickness\"\n                    },\n                    {\n                        \"port\": \"self_collision_stiffness\"\n                    },\n                    {\n                        \"port\": \"collider_sign_mode\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"prevent_intersections\"\n                    },\n                    {\n                        \"port\": \"intersection_safety\"\n                    },\n                    {\n                        \"port\": \"collision_search_radius\"\n                    },\n                    {\n                        \"port\": \"scene_units_in_meters\"\n                    },\n                    {\n                        \"port\": \"weights_path\"\n                    }\n                ],\n                \"unique_id\": 5\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Performance\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_cuda_graph\"\n                    },\n                    {\n                        \"port\": \"enable_memory_cache\"\n                    }\n                ],\n                \"unique_id\": 6\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_solver\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Quality & Stepping\",\n                \"items\": [\n                    {\n                        \"port\": \"substeps\"\n                    },\n                    {\n                        \"port\": \"iterations\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Forces\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_gravity\"\n                    },\n                    {\n                        \"port\": \"gravity\"\n                    },\n                    {\n                        \"port\": \"damping\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Collisions\",\n                \"items\": [\n                    {\n                        \"port\": \"collision_thickness\"\n                    },\n                    {\n                        \"port\": \"collision_stiffness\"\n                    },\n                    {\n                        \"port\": \"enable_self_collision\"\n                    },\n                    {\n                        \"port\": \"self_collision_thickness\"\n                    },\n                    {\n                        \"port\": \"self_collision_stiffness\"\n                    },\n                    {\n                        \"port\": \"override_self_collision_friction\"\n                    },\n                    {\n                        \"port\": \"self_collision_friction\"\n                    },\n                    {\n                        \"port\": \"rest_exclusion_radius\"\n                    },\n                    {\n                        \"port\": \"collider_sign_mode\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Diagnostics\",\n                \"items\": [\n                    {\n                        \"port\": \"diagnostic_display\"\n                    },\n                    {\n                        \"port\": \"diagnostic_range\"\n                    },\n                    {\n                        \"port\": \"compute_energy\"\n                    }\n                ],\n                \"unique_id\": 5\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"prevent_intersections\"\n                    },\n                    {\n                        \"port\": \"intersection_safety\"\n                    },\n                    {\n                        \"port\": \"collision_search_radius\"\n                    },\n                    {\n                        \"port\": \"scene_units_in_meters\"\n                    },\n                    {\n                        \"port\": \"weights_path\"\n                    }\n                ],\n                \"unique_id\": 6\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Performance\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_cuda_graph\"\n                    },\n                    {\n                        \"port\": \"enable_memory_cache\"\n                    }\n                ],\n                \"unique_id\": 7\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
@@ -191,6 +191,48 @@
                     ]
                 },
                 {
+                    "portName": "override_self_collision_friction",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
+                },
+                {
+                    "portName": "self_collision_friction",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.2f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "rest_exclusion_radius",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "5.0"
+                        }
+                    ]
+                },
+                {
                     "portName": "collider_sign_mode",
                     "portDirection": "input",
                     "portType": "string",
@@ -261,6 +303,48 @@
                     "portDirection": "input",
                     "portType": "string",
                     "portDefault": ""
+                },
+                {
+                    "portName": "diagnostic_display",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "Off",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={Off;Strain / Stretch;Contact Force;Bending / Creases;Constraint Tension;Velocity / Speed}"
+                        }
+                    ]
+                },
+                {
+                    "portName": "diagnostic_range",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "500.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "compute_energy",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
                 },
                 {
                     "portName": "enable_cuda_graph",
@@ -359,6 +443,30 @@
                 },
                 {
                     "nodeName": "sp_19",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_20",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_21",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_22",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_23",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_24",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_25",
                     "nodeType": "Core::Object::set_property"
                 }
             ],
@@ -460,7 +568,7 @@
                     "target": "sp_12.object"
                 },
                 {
-                    "source": ".collider_sign_mode",
+                    "source": ".override_self_collision_friction",
                     "target": "sp_12.value"
                 },
                 {
@@ -468,7 +576,7 @@
                     "target": "sp_13.object"
                 },
                 {
-                    "source": ".prevent_intersections",
+                    "source": ".self_collision_friction",
                     "target": "sp_13.value"
                 },
                 {
@@ -476,7 +584,7 @@
                     "target": "sp_14.object"
                 },
                 {
-                    "source": ".intersection_safety",
+                    "source": ".rest_exclusion_radius",
                     "target": "sp_14.value"
                 },
                 {
@@ -484,7 +592,7 @@
                     "target": "sp_15.object"
                 },
                 {
-                    "source": ".collision_search_radius",
+                    "source": ".collider_sign_mode",
                     "target": "sp_15.value"
                 },
                 {
@@ -492,7 +600,7 @@
                     "target": "sp_16.object"
                 },
                 {
-                    "source": ".scene_units_in_meters",
+                    "source": ".prevent_intersections",
                     "target": "sp_16.value"
                 },
                 {
@@ -500,7 +608,7 @@
                     "target": "sp_17.object"
                 },
                 {
-                    "source": ".weights_path",
+                    "source": ".intersection_safety",
                     "target": "sp_17.value"
                 },
                 {
@@ -508,7 +616,7 @@
                     "target": "sp_18.object"
                 },
                 {
-                    "source": ".enable_cuda_graph",
+                    "source": ".collision_search_radius",
                     "target": "sp_18.value"
                 },
                 {
@@ -516,11 +624,59 @@
                     "target": "sp_19.object"
                 },
                 {
-                    "source": ".enable_memory_cache",
+                    "source": ".scene_units_in_meters",
                     "target": "sp_19.value"
                 },
                 {
                     "source": "sp_19.out_object",
+                    "target": "sp_20.object"
+                },
+                {
+                    "source": ".weights_path",
+                    "target": "sp_20.value"
+                },
+                {
+                    "source": "sp_20.out_object",
+                    "target": "sp_21.object"
+                },
+                {
+                    "source": ".diagnostic_display",
+                    "target": "sp_21.value"
+                },
+                {
+                    "source": "sp_21.out_object",
+                    "target": "sp_22.object"
+                },
+                {
+                    "source": ".diagnostic_range",
+                    "target": "sp_22.value"
+                },
+                {
+                    "source": "sp_22.out_object",
+                    "target": "sp_23.object"
+                },
+                {
+                    "source": ".compute_energy",
+                    "target": "sp_23.value"
+                },
+                {
+                    "source": "sp_23.out_object",
+                    "target": "sp_24.object"
+                },
+                {
+                    "source": ".enable_cuda_graph",
+                    "target": "sp_24.value"
+                },
+                {
+                    "source": "sp_24.out_object",
+                    "target": "sp_25.object"
+                },
+                {
+                    "source": ".enable_memory_cache",
+                    "target": "sp_25.value"
+                },
+                {
+                    "source": "sp_25.out_object",
                     "target": ".solver_settings"
                 }
             ],
@@ -588,40 +744,70 @@
                 {
                     "valueName": "sp_12.key",
                     "valueType": "string",
-                    "value": "collider_sign_mode"
+                    "value": "override_self_collision_friction"
                 },
                 {
                     "valueName": "sp_13.key",
                     "valueType": "string",
-                    "value": "prevent_intersections"
+                    "value": "self_collision_friction"
                 },
                 {
                     "valueName": "sp_14.key",
                     "valueType": "string",
-                    "value": "intersection_safety"
+                    "value": "rest_exclusion_radius"
                 },
                 {
                     "valueName": "sp_15.key",
                     "valueType": "string",
-                    "value": "collision_search_radius"
+                    "value": "collider_sign_mode"
                 },
                 {
                     "valueName": "sp_16.key",
                     "valueType": "string",
-                    "value": "scene_units_in_meters"
+                    "value": "prevent_intersections"
                 },
                 {
                     "valueName": "sp_17.key",
                     "valueType": "string",
-                    "value": "weights_path"
+                    "value": "intersection_safety"
                 },
                 {
                     "valueName": "sp_18.key",
                     "valueType": "string",
-                    "value": "enable_cuda_graph"
+                    "value": "collision_search_radius"
                 },
                 {
                     "valueName": "sp_19.key",
+                    "valueType": "string",
+                    "value": "scene_units_in_meters"
+                },
+                {
+                    "valueName": "sp_20.key",
+                    "valueType": "string",
+                    "value": "weights_path"
+                },
+                {
+                    "valueName": "sp_21.key",
+                    "valueType": "string",
+                    "value": "diagnostic_display"
+                },
+                {
+                    "valueName": "sp_22.key",
+                    "valueType": "string",
+                    "value": "diagnostic_range"
+                },
+                {
+                    "valueName": "sp_23.key",
+                    "valueType": "string",
+                    "value": "compute_energy"
+                },
+                {
+                    "valueName": "sp_24.key",
+                    "valueType": "string",
+                    "value": "enable_cuda_graph"
+                },
+                {
+                    "valueName": "sp_25.key",
                     "valueType": "string",
                     "value": "enable_memory_cache"
                 }

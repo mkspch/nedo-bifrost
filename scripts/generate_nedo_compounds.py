@@ -560,6 +560,13 @@ def main() -> None:
             },
             {"portName": "enable_tearing", "portDirection": "input", "portType": "bool", "portDefault": "false"},
             {
+                "portName": "tear_mode",
+                "portDirection": "input",
+                "portType": "string",
+                "portDefault": "Triangle Erosion",
+                "metadata": combo_meta(["Triangle Erosion", "Pre-Split Seams", "Dynamic Edge Split"]),
+            },
+            {
                 "portName": "tear_stretch",
                 "portDirection": "input",
                 "portType": "float",
@@ -577,7 +584,7 @@ def main() -> None:
         extra_prop_names=[
             "enable", "start_frame", "initial_velocity", "mass_density",
             "stretch_stiffness", "area_stiffness", "bend_stiffness",
-            "friction", "enable_tearing", "tear_stretch",
+            "friction", "enable_tearing", "tear_mode", "tear_stretch",
             "mass_weights", "stretch_weights", "bend_weights", "tear_weights",
             "rest_positions",
         ],
@@ -585,7 +592,7 @@ def main() -> None:
             (None, True, ["geometry"]),
             ("General", True, ["enable", "start_frame", "initial_velocity"]),
             ("Material", True, ["mass_density", "stretch_stiffness", "area_stiffness", "bend_stiffness", "friction"]),
-            ("Tearing", False, ["enable_tearing", "tear_stretch"]),
+            ("Tearing", False, ["enable_tearing", "tear_mode", "tear_stretch"]),
             ("Weight Maps", False, ["mass_weights", "stretch_weights", "bend_weights", "tear_weights"]),
             ("Advanced", False, ["rest_positions"]),
         ],
@@ -629,6 +636,7 @@ def main() -> None:
             {"portName": "mass_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
             {"portName": "stiffness_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
             {"portName": "rest_positions", "portDirection": "input", "portType": "array<Math::float3>", "portDefault": []},
+            {"portName": "surface_only_output", "portDirection": "input", "portType": "bool", "portDefault": "false"},
         ],
         out_port_name="tet_source",
         source_type="tet",
@@ -636,14 +644,14 @@ def main() -> None:
             "tet_indices", "enable", "start_frame", "initial_velocity",
             "mass_density", "stiffness", "volume_preservation", "friction",
             "mass_weights", "stiffness_weights",
-            "rest_positions",
+            "rest_positions", "surface_only_output",
         ],
         layout_spec=[
             (None, True, ["geometry", "tet_indices"]),
             ("General", True, ["enable", "start_frame", "initial_velocity"]),
             ("Material", True, ["mass_density", "stiffness", "volume_preservation", "friction"]),
             ("Weight Maps", False, ["mass_weights", "stiffness_weights"]),
-            ("Advanced", False, ["rest_positions"]),
+            ("Advanced", False, ["rest_positions", "surface_only_output"]),
         ],
     )
 
@@ -694,7 +702,9 @@ def main() -> None:
     files["nedo_pin_constraint.json"] = make_property_packer_compound(
         "Simulation::NeDO::nedo_pin_constraint",
         ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "Object", "portDefault": {}},
             {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "component_tag", "portDirection": "input", "portType": "string", "portDefault": ""},
             {"portName": "vertex_indices", "portDirection": "input", "portType": "array<int>", "portDefault": []},
             {"portName": "target_geometry", "portDirection": "input", "portType": "Object", "portDefault": {}},
             {"portName": "target_positions", "portDirection": "input", "portType": "array<Math::float3>", "portDefault": []},
@@ -710,10 +720,11 @@ def main() -> None:
         ],
         out_port_name="constraint",
         fixed_props=[("nedo_constraint_type", "string", "pin")],
-        port_props=["enable", "vertex_indices", "target_geometry", "target_positions", "weights", "target_domain", "source_index"],
+        port_props=["geometry", "enable", "component_tag", "vertex_indices", "target_geometry", "target_positions", "weights", "target_domain", "source_index"],
         wrap_as_array=True,
         layout_spec=[
-            ("Constraint", True, ["enable", "vertex_indices", "target_geometry", "target_positions"]),
+            (None, True, ["geometry"]),
+            ("Constraint", True, ["enable", "component_tag", "vertex_indices", "target_geometry", "target_positions"]),
             ("Weight Maps", False, ["weights"]),
             ("Target", False, ["target_domain", "source_index"]),
         ],
@@ -722,6 +733,7 @@ def main() -> None:
     files["nedo_attach_constraint.json"] = make_property_packer_compound(
         "Simulation::NeDO::nedo_attach_constraint",
         ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "Object", "portDefault": {}},
             {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
             {
                 "portName": "binding_mode",
@@ -730,6 +742,7 @@ def main() -> None:
                 "portDefault": "Closest Surface",
                 "metadata": combo_meta(["Closest Surface", "Match Vertex (Goal)"]),
             },
+            {"portName": "component_tag", "portDirection": "input", "portType": "string", "portDefault": ""},
             {"portName": "vertex_indices", "portDirection": "input", "portType": "array<int>", "portDefault": []},
             {"portName": "target_geometry", "portDirection": "input", "portType": "Object", "portDefault": {}},
             {
@@ -738,6 +751,13 @@ def main() -> None:
                 "portType": "float",
                 "portDefault": "1000.0f",
                 "metadata": range_meta("1.0", "100000.0"),
+            },
+            {
+                "portName": "damping_ratio",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.0f",
+                "metadata": range_meta("0.0", "2.0"),
             },
             {
                 "portName": "max_distance",
@@ -758,10 +778,11 @@ def main() -> None:
         ],
         out_port_name="constraint",
         fixed_props=[("nedo_constraint_type", "string", "attach")],
-        port_props=["enable", "binding_mode", "vertex_indices", "target_geometry", "stiffness", "max_distance", "weights", "target_domain", "source_index"],
+        port_props=["geometry", "enable", "binding_mode", "component_tag", "vertex_indices", "target_geometry", "stiffness", "damping_ratio", "max_distance", "weights", "target_domain", "source_index"],
         wrap_as_array=True,
         layout_spec=[
-            ("Constraint", True, ["enable", "binding_mode", "vertex_indices", "target_geometry", "stiffness", "max_distance"]),
+            (None, True, ["geometry"]),
+            ("Constraint", True, ["enable", "binding_mode", "component_tag", "vertex_indices", "target_geometry", "stiffness", "damping_ratio", "max_distance"]),
             ("Weight Maps", False, ["weights"]),
             ("Target", False, ["target_domain", "source_index"]),
         ],
@@ -770,7 +791,22 @@ def main() -> None:
     files["nedo_stitch_constraint.json"] = make_property_packer_compound(
         "Simulation::NeDO::nedo_stitch_constraint",
         ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "array<Object>", "isDefaultFanIn": "true"},
             {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {
+                "portName": "stitch_mode",
+                "portDirection": "input",
+                "portType": "string",
+                "portDefault": "Manual Indices",
+                "metadata": combo_meta(["Manual Indices", "Auto Proximity"]),
+            },
+            {
+                "portName": "stitch_radius",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "1.0f",
+                "metadata": range_meta("0.01", "20.0"),
+            },
             {"portName": "vertex_indices", "portDirection": "input", "portType": "array<int>", "portDefault": []},
             {
                 "portName": "stiffness",
@@ -799,10 +835,11 @@ def main() -> None:
         ],
         out_port_name="constraint",
         fixed_props=[("nedo_constraint_type", "string", "stitch")],
-        port_props=["enable", "vertex_indices", "stiffness", "break_distance", "edge_ratios", "weights", "target_domain", "source_index"],
+        port_props=["geometry", "enable", "stitch_mode", "stitch_radius", "vertex_indices", "stiffness", "break_distance", "edge_ratios", "weights", "target_domain", "source_index"],
         wrap_as_array=True,
         layout_spec=[
-            ("Constraint", True, ["enable", "vertex_indices", "stiffness", "break_distance"]),
+            (None, True, ["geometry"]),
+            ("Constraint", True, ["enable", "stitch_mode", "stitch_radius", "vertex_indices", "stiffness", "break_distance"]),
             ("Weight Maps", False, ["weights"]),
             ("Target", False, ["target_domain", "source_index"]),
             ("Advanced", False, ["edge_ratios"]),
@@ -812,7 +849,15 @@ def main() -> None:
     files["nedo_glue_constraint.json"] = make_property_packer_compound(
         "Simulation::NeDO::nedo_glue_constraint",
         ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "array<Object>", "isDefaultFanIn": "true"},
             {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {
+                "portName": "glue_mode",
+                "portDirection": "input",
+                "portType": "string",
+                "portDefault": "All Sources (Auto)",
+                "metadata": combo_meta(["All Sources (Auto)", "Source Pair (A <-> B)"]),
+            },
             {
                 "portName": "glue_radius",
                 "portDirection": "input",
@@ -847,12 +892,12 @@ def main() -> None:
         ],
         out_port_name="constraint",
         fixed_props=[("nedo_constraint_type", "string", "glue")],
-        port_props=["enable", "glue_radius", "stiffness", "break_distance", "source_index_a", "source_index_b", "weights", "target_domain"],
+        port_props=["geometry", "enable", "glue_mode", "glue_radius", "stiffness", "break_distance", "source_index_a", "source_index_b", "weights", "target_domain"],
         wrap_as_array=True,
         layout_spec=[
-            ("Constraint", True, ["enable", "glue_radius", "stiffness", "break_distance"]),
+            ("Constraint", True, ["enable", "glue_mode", "glue_radius", "stiffness", "break_distance"]),
             ("Weight Maps", False, ["weights"]),
-            ("Target", True, ["source_index_a", "source_index_b", "target_domain"]),
+            ("Target", True, ["target_domain", "source_index_a", "source_index_b"]),
         ],
     )
 
@@ -913,6 +958,21 @@ def main() -> None:
                 "portDefault": "1000.0f",
                 "metadata": range_meta("10.0", "50000.0"),
             },
+            {"portName": "override_self_collision_friction", "portDirection": "input", "portType": "bool", "portDefault": "false"},
+            {
+                "portName": "self_collision_friction",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.2f",
+                "metadata": range_meta("0.0", "1.0"),
+            },
+            {
+                "portName": "rest_exclusion_radius",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.0f",
+                "metadata": range_meta("0.0", "5.0"),
+            },
             {
                 "portName": "collider_sign_mode",
                 "portDirection": "input",
@@ -937,6 +997,21 @@ def main() -> None:
             },
             {"portName": "scene_units_in_meters", "portDirection": "input", "portType": "float", "portDefault": "0.01f"},
             {"portName": "weights_path", "portDirection": "input", "portType": "string", "portDefault": ""},
+            {
+                "portName": "diagnostic_display",
+                "portDirection": "input",
+                "portType": "string",
+                "portDefault": "Off",
+                "metadata": combo_meta(["Off", "Strain / Stretch", "Contact Force", "Bending / Creases", "Constraint Tension", "Velocity / Speed"]),
+            },
+            {
+                "portName": "diagnostic_range",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.0f",
+                "metadata": range_meta("0.0", "500.0"),
+            },
+            {"portName": "compute_energy", "portDirection": "input", "portType": "bool", "portDefault": "false"},
             {"portName": "enable_cuda_graph", "portDirection": "input", "portType": "bool", "portDefault": "true"},
             {"portName": "enable_memory_cache", "portDirection": "input", "portType": "bool", "portDefault": "true"},
         ],
@@ -947,9 +1022,11 @@ def main() -> None:
             "enable_gravity", "gravity", "damping",
             "collision_thickness", "collision_stiffness",
             "enable_self_collision", "self_collision_thickness", "self_collision_stiffness",
+            "override_self_collision_friction", "self_collision_friction", "rest_exclusion_radius",
             "collider_sign_mode",
             "prevent_intersections", "intersection_safety", "collision_search_radius",
             "scene_units_in_meters", "weights_path",
+            "diagnostic_display", "diagnostic_range", "compute_energy",
             "enable_cuda_graph", "enable_memory_cache",
         ],
         layout_spec=[
@@ -959,7 +1036,11 @@ def main() -> None:
             ("Collisions", True, [
                 "collision_thickness", "collision_stiffness",
                 "enable_self_collision", "self_collision_thickness", "self_collision_stiffness",
+                "override_self_collision_friction", "self_collision_friction", "rest_exclusion_radius",
                 "collider_sign_mode",
+            ]),
+            ("Diagnostics", False, [
+                "diagnostic_display", "diagnostic_range", "compute_energy",
             ]),
             ("Advanced", False, [
                 "prevent_intersections", "intersection_safety", "collision_search_radius",

@@ -6,6 +6,7 @@
 #include <Bifrost/Geometry/GeoProperty.h>
 #include <Bifrost/Geometry/GeoPropertyGuard.h>
 #include <Bifrost/Geometry/GeoPropertyKey.h>
+#include <Bifrost/Geometry/Primitives.h>
 
 #include <algorithm>
 #include <cmath>
@@ -153,30 +154,39 @@ float3 get_float3(Bifrost::Object const& obj, const char* key, float3 def_val) {
     return def_val;
 }
 
-// Extract flat float3 array from a mesh geo property or plain object property
+// Extract flat float3 array from a mesh geo property or plain object property (fast memcpy)
 bool extract_float3_array(Bifrost::Object const& obj, const char* prop_name, std::vector<float>& out_xyz) {
+    static_assert(sizeof(float3) == 3 * sizeof(float), "float3 must be tightly packed");
     if (auto geo_arr = Bifrost::Geometry::getDataGeoPropValues<float3>(obj, sv(prop_name))) {
+        if (geo_arr->empty()) return false;
         out_xyz.resize(geo_arr->size() * 3);
-        for (size_t i = 0; i < geo_arr->size(); ++i) {
-            out_xyz[i * 3 + 0] = (*geo_arr)[i].x;
-            out_xyz[i * 3 + 1] = (*geo_arr)[i].y;
-            out_xyz[i * 3 + 2] = (*geo_arr)[i].z;
-        }
-        return !geo_arr->empty();
+        std::memcpy(out_xyz.data(), geo_arr->data(), geo_arr->size() * sizeof(float3));
+        return true;
     }
     if (auto raw_arr = obj.getProperty<Amino::Ptr<Amino::Array<float3>>>(sv(prop_name))) {
         if (*raw_arr && !(*raw_arr)->empty()) {
             const auto& a = **raw_arr;
             out_xyz.resize(a.size() * 3);
-            for (size_t i = 0; i < a.size(); ++i) {
-                out_xyz[i * 3 + 0] = a[i].x;
-                out_xyz[i * 3 + 1] = a[i].y;
-                out_xyz[i * 3 + 2] = a[i].z;
-            }
+            std::memcpy(out_xyz.data(), a.data(), a.size() * sizeof(float3));
             return true;
         }
     }
     return false;
+}
+
+// Fast zero-allocation raw mesh topology hash (avoids per-frame CPU fan triangulation on static meshes)
+bool hash_raw_mesh_topology(Bifrost::Object const& mesh, uint64_t& h, size_t& out_nv) {
+    auto pos = Bifrost::Geometry::getDataGeoPropValues<float3>(mesh, Bifrost::Geometry::sPointPosition);
+    auto offsets = Bifrost::Geometry::getDataGeoPropValues<Index>(mesh, Bifrost::Geometry::sFaceOffset);
+    auto verts   = Bifrost::Geometry::getDataGeoPropValues<Index>(mesh, Bifrost::Geometry::sFaceVertex);
+    if (!pos || pos->empty() || !offsets || !verts || offsets->size() < 2) {
+        return false;
+    }
+    out_nv = pos->size();
+    h = fnv1a_update(h, &out_nv, sizeof(out_nv));
+    h = fnv1a_update(h, offsets->data(), offsets->size() * sizeof(Index));
+    h = fnv1a_update(h, verts->data(), verts->size() * sizeof(Index));
+    return true;
 }
 
 bool extract_float_array(Bifrost::Object const& obj, const char* prop_name, std::vector<float>& out_f) {
@@ -188,6 +198,36 @@ bool extract_float_array(Bifrost::Object const& obj, const char* prop_name, std:
         if (*raw_arr && !(*raw_arr)->empty()) {
             out_f.assign((*raw_arr)->begin(), (*raw_arr)->end());
             return true;
+        }
+    }
+    return false;
+}
+
+// Extract vertex indices from a Bifrost Component Tag (tries exact name, then Maya's "point_<tag>_tag")
+bool extract_component_tag_indices(Bifrost::Object const& mesh, const std::string& tag_name, std::vector<int32_t>& out_i) {
+    if (tag_name.empty()) return false;
+    std::string candidates[2] = { tag_name, "point_" + tag_name + "_tag" };
+    for (const auto& cname : candidates) {
+        if (auto barr = Bifrost::Geometry::getDataGeoPropValues<bool>(mesh, sv(cname.c_str()))) {
+            out_i.clear();
+            for (size_t k = 0; k < barr->size(); ++k) {
+                if ((*barr)[k]) out_i.push_back(static_cast<int32_t>(k));
+            }
+            if (!out_i.empty()) return true;
+        }
+        if (auto uarr = Bifrost::Geometry::getDataGeoPropValues<uint8_t>(mesh, sv(cname.c_str()))) {
+            out_i.clear();
+            for (size_t k = 0; k < uarr->size(); ++k) {
+                if ((*uarr)[k] != 0) out_i.push_back(static_cast<int32_t>(k));
+            }
+            if (!out_i.empty()) return true;
+        }
+        if (auto iarr = Bifrost::Geometry::getDataGeoPropValues<int32_t>(mesh, sv(cname.c_str()))) {
+            out_i.clear();
+            for (size_t k = 0; k < iarr->size(); ++k) {
+                if ((*iarr)[k] != 0) out_i.push_back(static_cast<int32_t>(k));
+            }
+            if (!out_i.empty()) return true;
         }
     }
     return false;
@@ -351,6 +391,9 @@ void nedo_solve_step(
         std::string kind; // "cloth" or "tet"
         Amino::Ptr<Bifrost::Object> wrapper;
         Amino::Ptr<Bifrost::Object> mesh;
+        size_t num_verts = 0;
+        uint64_t topo_hash = 14695981039346656037ULL;
+        bool extracted_full = false;
         std::vector<float> positions;
         std::vector<float> rest;
         std::vector<float> velocity;
@@ -363,6 +406,59 @@ void nedo_solve_step(
         std::vector<float> bend_weights;
         std::vector<float> tear_weights;
         std::vector<float> stiffness_weights;
+    };
+
+    int start_frame_peek = get_int_alt(settings, "start_frame", "master_start_frame", 1);
+    bool at_start_frame_peek = (frame <= static_cast<float>(start_frame_peek) + 1e-4f);
+
+    auto ensure_source_extracted = [](SourceData& sd) -> bool {
+        if (sd.extracted_full) return true;
+        const auto& src_obj = sd.wrapper;
+        const auto& mesh = sd.mesh;
+        if (sd.kind == "tet") {
+            if (!extract_float3_array(*mesh, "point_position", sd.positions)) return false;
+            if (sd.tets.empty()) {
+                if (!extract_int_array(*src_obj, "tet_indices", sd.tets)) {
+                    extract_int_array(*mesh, "tet_indices", sd.tets);
+                }
+            }
+            if (sd.tets.size() < 4) return false;
+        } else {
+            if (!extract_triangulated_mesh(*mesh, sd.positions, sd.faces)) return false;
+        }
+        bool has_rest = extract_float3_array(*src_obj, "rest_positions", sd.rest) ||
+                        extract_float3_array(*src_obj, "reference_point_position", sd.rest);
+        if (!has_rest || sd.rest.size() != sd.positions.size()) {
+            sd.rest = sd.positions;
+        }
+        if (!extract_float3_array(*mesh, "point_velocity", sd.velocity)) {
+            sd.velocity.assign(sd.positions.size(), 0.0f);
+        }
+        float3 init_vel = get_float3(*src_obj, "initial_velocity", float3{0.0f, 0.0f, 0.0f});
+        if (std::abs(init_vel.x) > 1e-6f || std::abs(init_vel.y) > 1e-6f || std::abs(init_vel.z) > 1e-6f) {
+            for (size_t vi = 0; vi + 2 < sd.velocity.size(); vi += 3) {
+                sd.velocity[vi + 0] += init_vel.x;
+                sd.velocity[vi + 1] += init_vel.y;
+                sd.velocity[vi + 2] += init_vel.z;
+            }
+        }
+        if (!extract_float_array(*src_obj, "mass_weights", sd.mass_weights)) {
+            extract_float_array(*mesh, "mass_weights", sd.mass_weights);
+        }
+        if (sd.kind == "tet") {
+            if (!extract_float_array(*src_obj, "stiffness_weights", sd.stiffness_weights)) {
+                extract_float_array(*mesh, "stiffness_weights", sd.stiffness_weights);
+            }
+        } else {
+            if (!extract_float_array(*src_obj, "stretch_weights", sd.stretch_weights)) {
+                extract_float_array(*mesh, "stretch_weights", sd.stretch_weights);
+            }
+            if (!extract_float_array(*src_obj, "bend_weights", sd.bend_weights)) {
+                extract_float_array(*mesh, "bend_weights", sd.bend_weights);
+            }
+        }
+        sd.extracted_full = true;
+        return true;
     };
 
     std::vector<SourceData> cloth_srcs;
@@ -384,31 +480,19 @@ void nedo_solve_step(
             sd.mesh    = mesh;
 
             if (kind == "tet") {
-                if (!extract_float3_array(*mesh, "point_position", sd.positions)) continue;
+                auto pos_prop = Bifrost::Geometry::getDataGeoPropValues<float3>(*mesh, Bifrost::Geometry::sPointPosition);
+                if (!pos_prop || pos_prop->empty()) continue;
+                sd.num_verts = pos_prop->size();
                 if (!extract_int_array(*src_obj, "tet_indices", sd.tets)) {
                     extract_int_array(*mesh, "tet_indices", sd.tets);
                 }
                 if (sd.tets.size() < 4) continue;
+                sd.topo_hash = fnv1a_update(sd.topo_hash, &sd.num_verts, sizeof(sd.num_verts));
+                sd.topo_hash = fnv1a_update(sd.topo_hash, sd.tets.data(), sd.tets.size() * sizeof(int32_t));
             } else {
-                if (!extract_triangulated_mesh(*mesh, sd.positions, sd.faces)) continue;
+                if (!hash_raw_mesh_topology(*mesh, sd.topo_hash, sd.num_verts)) continue;
             }
 
-            bool has_rest = extract_float3_array(*src_obj, "rest_positions", sd.rest) ||
-                            extract_float3_array(*src_obj, "reference_point_position", sd.rest);
-            if (!has_rest || sd.rest.size() != sd.positions.size()) {
-                sd.rest = sd.positions;
-            }
-            if (!extract_float3_array(*mesh, "point_velocity", sd.velocity)) {
-                sd.velocity.assign(sd.positions.size(), 0.0f);
-            }
-            float3 init_vel = get_float3(*src_obj, "initial_velocity", float3{0.0f, 0.0f, 0.0f});
-            if (std::abs(init_vel.x) > 1e-6f || std::abs(init_vel.y) > 1e-6f || std::abs(init_vel.z) > 1e-6f) {
-                for (size_t vi = 0; vi + 2 < sd.velocity.size(); vi += 3) {
-                    sd.velocity[vi + 0] += init_vel.x;
-                    sd.velocity[vi + 1] += init_vel.y;
-                    sd.velocity[vi + 2] += init_vel.z;
-                }
-            }
             // Optional per-vertex influences evaluated by simulate_nedo compound
             if (!extract_float3_array(*src_obj, "nedo_external_acceleration", sd.ext_accel)) {
                 extract_float3_array(*mesh, "nedo_external_acceleration", sd.ext_accel);
@@ -418,7 +502,7 @@ void nedo_solve_step(
             }
             if (sd.ext_drag.empty()) {
                 std::vector<float> vel1;
-                if (extract_float3_array(*mesh, "nedo_external_vel1", vel1) && vel1.size() == sd.positions.size()) {
+                if (extract_float3_array(*mesh, "nedo_external_vel1", vel1) && vel1.size() == sd.num_verts * 3) {
                     const size_t nv_inf = vel1.size() / 3;
                     sd.ext_drag.resize(nv_inf, 0.0f);
                     bool any_drag = false;
@@ -432,24 +516,14 @@ void nedo_solve_step(
                     if (!any_drag) sd.ext_drag.clear();
                 }
             }
-            // Optional per-vertex paintable weight maps
-            if (!extract_float_array(*src_obj, "mass_weights", sd.mass_weights)) {
-                extract_float_array(*mesh, "mass_weights", sd.mass_weights);
-            }
-            if (kind == "tet") {
-                if (!extract_float_array(*src_obj, "stiffness_weights", sd.stiffness_weights)) {
-                    extract_float_array(*mesh, "stiffness_weights", sd.stiffness_weights);
-                }
-            } else {
-                if (!extract_float_array(*src_obj, "stretch_weights", sd.stretch_weights)) {
-                    extract_float_array(*mesh, "stretch_weights", sd.stretch_weights);
-                }
-                if (!extract_float_array(*src_obj, "bend_weights", sd.bend_weights)) {
-                    extract_float_array(*mesh, "bend_weights", sd.bend_weights);
-                }
+            if (kind != "tet") {
                 if (!extract_float_array(*src_obj, "tear_weights", sd.tear_weights)) {
                     extract_float_array(*mesh, "tear_weights", sd.tear_weights);
                 }
+            }
+
+            if (at_start_frame_peek) {
+                if (!ensure_source_extracted(sd)) continue;
             }
 
             if (kind == "tet") tet_srcs.push_back(std::move(sd));
@@ -466,9 +540,15 @@ void nedo_solve_step(
         return;
     }
 
-    // 2. Collect merged collider triangle mesh (supports make_nedo_collider, native Simulation::Common::collider & raw meshes)
+    // 2. Collect merged collider positions (and lazy-triangulate faces only when needed!)
+    struct ColMeshRef {
+        Amino::Ptr<Bifrost::Object> mesh;
+        float offset = 0.0f;
+    };
+    std::vector<ColMeshRef> col_mesh_refs;
     std::vector<float> col_positions;
     std::vector<int32_t> col_faces;
+    uint64_t col_topo_hash = 14695981039346656037ULL;
     float col_friction_sum = 0.0f;
     int col_friction_cnt = 0;
     for (size_t i = 0; i < colliders.size(); ++i) {
@@ -488,19 +568,21 @@ void nedo_solve_step(
         }
         auto c_meshes = unwrap_geometries(c_obj);
         for (const auto& c_mesh : c_meshes) {
+            size_t c_nv = 0;
+            if (!hash_raw_mesh_topology(*c_mesh, col_topo_hash, c_nv)) continue;
             std::vector<float> vp;
-            std::vector<int32_t> vf;
-            if (!extract_triangulated_mesh(*c_mesh, vp, vf)) continue;
             if (std::abs(c_offset) > 1e-6f) {
+                std::vector<int32_t> vf;
+                if (!extract_triangulated_mesh(*c_mesh, vp, vf)) continue;
                 apply_normal_offset(vp, vf, c_offset);
+            } else {
+                if (!extract_float3_array(*c_mesh, "point_position", vp)) continue;
             }
             if (!c_active) {
-                // Keep collider topology intact to avoid resetting the cloth session
                 for (size_t k = 1; k < vp.size(); k += 3) vp[k] -= 10000.0f;
             }
-            int32_t v_off = static_cast<int32_t>(col_positions.size() / 3);
             col_positions.insert(col_positions.end(), vp.begin(), vp.end());
-            for (int32_t idx : vf) col_faces.push_back(idx + v_off);
+            col_mesh_refs.push_back({c_mesh, c_offset});
         }
     }
     bool has_col_friction = (col_friction_cnt > 0);
@@ -525,6 +607,24 @@ void nedo_solve_step(
         std::vector<float> targets; // optional dynamic pin targets OR attach target_geometry positions
         std::vector<int32_t> target_faces; // optional attach target_geometry triangulated faces
     };
+    auto match_mesh_to_source = [](const Bifrost::Object& gm, const auto& dom_srcs) -> int {
+        auto gpos = Bifrost::Geometry::getDataGeoPropValues<float3>(gm, Bifrost::Geometry::sPointPosition);
+        if (!gpos || gpos->empty()) return -1;
+        float3 gp0 = (*gpos)[0];
+        for (size_t si = 0; si < dom_srcs.size(); ++si) {
+            if (dom_srcs[si].num_verts != gpos->size()) continue;
+            auto spos = Bifrost::Geometry::getDataGeoPropValues<float3>(*dom_srcs[si].mesh, Bifrost::Geometry::sPointPosition);
+            if (spos && !spos->empty()) {
+                float3 sp0 = (*spos)[0];
+                float dx = gp0.x - sp0.x, dy = gp0.y - sp0.y, dz = gp0.z - sp0.z;
+                if (dx * dx + dy * dy + dz * dz < 1e-4f) {
+                    return static_cast<int>(si);
+                }
+            }
+        }
+        return -1;
+    };
+
     std::vector<ConstraintData> cons_list;
     for (size_t i = 0; i < constraints.size(); ++i) {
         const auto& co = constraints[i];
@@ -533,13 +633,23 @@ void nedo_solve_step(
         ConstraintData cd;
         cd.type           = get_string(*co, "nedo_constraint_type", "pin");
         cd.domain         = get_string_alt(*co, "target_domain", "domain", "cloth");
-        cd.binding_mode   = get_string(*co, "binding_mode", "Closest Surface");
+        if (cd.type == "glue") {
+            cd.binding_mode = get_string(*co, "glue_mode", "Source Pair (A <-> B)");
+        } else if (cd.type == "stitch") {
+            cd.binding_mode = get_string(*co, "stitch_mode", "Manual Indices");
+        } else {
+            cd.binding_mode = get_string(*co, "binding_mode", "Closest Surface");
+        }
         cd.source_index   = get_int(*co, "source_index", 0);
         cd.source_index_a = get_int(*co, "source_index_a", 0);
         cd.source_index_b = get_int(*co, "source_index_b", 1);
         cd.stiffness      = get_float(*co, "stiffness", 1000.0f);
         cd.damping_ratio  = get_float(*co, "damping_ratio", 0.0f);
-        cd.max_distance   = get_float_alt(*co, "glue_radius", "max_distance", 0.0f);
+        if (cd.type == "stitch") {
+            cd.max_distance = get_float_alt(*co, "stitch_radius", "max_distance", 1.0f);
+        } else {
+            cd.max_distance = get_float_alt(*co, "glue_radius", "max_distance", 0.0f);
+        }
         cd.break_distance = get_float(*co, "break_distance", 0.0f);
         if (!extract_int_array(*co, "vertex_indices", cd.indices)) {
             extract_int_array(*co, "indices", cd.indices);
@@ -548,6 +658,67 @@ void nedo_solve_step(
             extract_float_array(*co, "ratios", cd.ratios);
         }
         extract_float_array(*co, "weights", cd.weights);
+
+        if (cd.type == "pin" || cd.type == "attach") {
+            // Optional visual `geometry` port + `component_tag` string: auto-resolve domain, source_index, and tag indices
+            Amino::Ptr<Bifrost::Object> wired_geo;
+            if (auto g_opt = co->getProperty<Amino::Ptr<Bifrost::Object>>(sv("geometry"))) {
+                if (*g_opt && Bifrost::Geometry::getDataGeoPropValues<float3>(**g_opt, Bifrost::Geometry::sPointPosition)) {
+                    wired_geo = *g_opt;
+                    const auto& primary_srcs = (cd.domain == "tet") ? tet_srcs : cloth_srcs;
+                    const auto& other_srcs   = (cd.domain == "tet") ? cloth_srcs : tet_srcs;
+                    int m_idx = match_mesh_to_source(*wired_geo, primary_srcs);
+                    if (m_idx >= 0) {
+                        cd.source_index = m_idx;
+                    } else {
+                        int o_idx = match_mesh_to_source(*wired_geo, other_srcs);
+                        if (o_idx >= 0) {
+                            cd.domain = (cd.domain == "tet") ? "cloth" : "tet";
+                            cd.source_index = o_idx;
+                        }
+                    }
+                }
+            }
+            if (cd.indices.empty()) {
+                std::string ctag = get_string(*co, "component_tag", "");
+                if (!ctag.empty()) {
+                    if (wired_geo) {
+                        extract_component_tag_indices(*wired_geo, ctag, cd.indices);
+                    } else {
+                        const auto& dom_srcs = (cd.domain == "tet") ? tet_srcs : cloth_srcs;
+                        if (cd.source_index >= 0 && static_cast<size_t>(cd.source_index) < dom_srcs.size() && dom_srcs[cd.source_index].mesh) {
+                            extract_component_tag_indices(*dom_srcs[cd.source_index].mesh, ctag, cd.indices);
+                        }
+                    }
+                }
+            }
+        } else if (cd.type == "glue" || (cd.type == "stitch" && cd.binding_mode == "Auto Proximity")) {
+            // Optional visual `geometry` fan-in port: match wired meshes against domain sources
+            if (auto g_arr_opt = co->getProperty<Amino::Ptr<Amino::Array<Amino::Ptr<Bifrost::Object>>>>(sv("geometry"))) {
+                if (*g_arr_opt && !(*g_arr_opt)->empty()) {
+                    if (cd.type == "stitch") cd.indices.clear();
+                    const auto& primary_srcs = (cd.domain == "tet") ? tet_srcs : cloth_srcs;
+                    const auto& other_srcs   = (cd.domain == "tet") ? cloth_srcs : tet_srcs;
+                    std::vector<int32_t> primary_hits, other_hits;
+                    for (const auto& gm : **g_arr_opt) {
+                        if (!gm) continue;
+                        int m_idx = match_mesh_to_source(*gm, primary_srcs);
+                        if (m_idx >= 0) {
+                            primary_hits.push_back(static_cast<int32_t>(m_idx));
+                        } else {
+                            int o_idx = match_mesh_to_source(*gm, other_srcs);
+                            if (o_idx >= 0) other_hits.push_back(static_cast<int32_t>(o_idx));
+                        }
+                    }
+                    if (!primary_hits.empty()) {
+                        cd.indices.insert(cd.indices.end(), primary_hits.begin(), primary_hits.end());
+                    } else if (!other_hits.empty()) {
+                        cd.domain = (cd.domain == "tet") ? "cloth" : "tet";
+                        cd.indices.insert(cd.indices.end(), other_hits.begin(), other_hits.end());
+                    }
+                }
+            }
+        }
         if (!extract_float3_array(*co, "target_positions", cd.targets)) {
             if (auto tgeo = co->getProperty<Amino::Ptr<Bifrost::Object>>(sv("target_geometry"))) {
                 if (*tgeo) {
@@ -588,6 +759,12 @@ void nedo_solve_step(
                           : get_float(settings, "body_contact_radius", 0.002f);
     float body_stiff    = get_float_alt(settings, "collision_stiffness", "body_contact_stiffness", 1000.0f);
     std::string col_sign_mode = get_string(settings, "collider_sign_mode", "auto");
+    bool  compute_energy = get_bool(settings, "compute_energy", false);
+    std::string diag_display = get_string(settings, "diagnostic_display", "Off");
+    float diag_range    = get_float(settings, "diagnostic_range", 0.0f);
+    bool  override_sc_fric = get_bool(settings, "override_self_collision_friction", false);
+    float sc_fric       = get_float(settings, "self_collision_friction", 0.2f);
+    float rest_excl_rad = get_float(settings, "rest_exclusion_radius", 0.0f) * scene_scale;
     bool  enable_self   = get_bool(settings, "enable_self_collision", true);
     float cloth_rad     = !enable_self ? 0.0f : (
                           has_prop(settings, "self_collision_thickness")
@@ -598,22 +775,22 @@ void nedo_solve_step(
     bool  mem_cache     = get_bool(settings, "enable_memory_cache", true);
     std::string weights = get_string(settings, "weights_path", "");
 
-    // 5. Compute deterministic topology + settings session_id
+    // 5. Compute deterministic topology + settings session_id (zero-allocation raw topology hashes)
     uint64_t sid = 14695981039346656037ULL;
     for (const auto& s : cloth_srcs) {
-        size_t nv = s.positions.size() / 3;
-        sid = fnv1a_update(sid, &nv, sizeof(nv));
-        sid = fnv1a_update(sid, s.faces.data(), s.faces.size() * sizeof(int32_t));
+        sid = fnv1a_update(sid, &s.topo_hash, sizeof(s.topo_hash));
     }
     for (const auto& s : tet_srcs) {
-        size_t nv = s.positions.size() / 3;
-        sid = fnv1a_update(sid, &nv, sizeof(nv));
-        sid = fnv1a_update(sid, s.tets.data(), s.tets.size() * sizeof(int32_t));
+        sid = fnv1a_update(sid, &s.topo_hash, sizeof(s.topo_hash));
     }
-    sid = fnv1a_update(sid, col_faces.data(), col_faces.size() * sizeof(int32_t));
+    sid = fnv1a_update(sid, &col_topo_hash, sizeof(col_topo_hash));
     for (const auto& c : cons_list) {
         sid = fnv1a_str(sid, c.type);
+        sid = fnv1a_str(sid, c.domain);
         sid = fnv1a_str(sid, c.binding_mode);
+        sid = fnv1a_update(sid, &c.source_index, sizeof(c.source_index));
+        sid = fnv1a_update(sid, &c.source_index_a, sizeof(c.source_index_a));
+        sid = fnv1a_update(sid, &c.source_index_b, sizeof(c.source_index_b));
         sid = fnv1a_update(sid, c.indices.data(), c.indices.size() * sizeof(int32_t));
         sid = fnv1a_update(sid, &c.stiffness, sizeof(c.stiffness));
         sid = fnv1a_update(sid, &c.damping_ratio, sizeof(c.damping_ratio));
@@ -639,6 +816,10 @@ void nedo_solve_step(
     sid = fnv1a_update(sid, &body_rad, sizeof(body_rad));
     sid = fnv1a_update(sid, &body_stiff, sizeof(body_stiff));
     sid = fnv1a_str(sid, col_sign_mode);
+    sid = fnv1a_update(sid, &compute_energy, sizeof(compute_energy));
+    sid = fnv1a_update(sid, &override_sc_fric, sizeof(override_sc_fric));
+    if (override_sc_fric) sid = fnv1a_update(sid, &sc_fric, sizeof(sc_fric));
+    sid = fnv1a_update(sid, &rest_excl_rad, sizeof(rest_excl_rad));
     sid = fnv1a_update(sid, &cloth_rad, sizeof(cloth_rad));
     sid = fnv1a_update(sid, &cloth_stiff, sizeof(cloth_stiff));
     sid = fnv1a_update(sid, &cuda_graph, sizeof(cuda_graph));
@@ -665,13 +846,15 @@ void nedo_solve_step(
     }
     for (const auto& s : tet_srcs) {
         int s_start = get_int(*s.wrapper, "start_frame", start_frame);
+        bool surf_only = get_bool(*s.wrapper, "surface_only_output", false);
         TetMatParams tm = resolve_tet_material(*s.wrapper, has_col_friction, col_friction);
-        float m[5] = {
+        float m[6] = {
             tm.density,
             tm.young_modulus,
             tm.poisson_ratio,
             tm.friction,
             static_cast<float>(s_start),
+            surf_only ? 1.0f : 0.0f,
         };
         sid = fnv1a_update(sid, m, sizeof(m));
     }
@@ -718,6 +901,19 @@ void nedo_solve_step(
     }
 
     if (need_init) {
+        // Lazily extract full cloth/tet/collider meshes now that init_session is actually needed
+        for (auto& s : cloth_srcs) ensure_source_extracted(s);
+        for (auto& s : tet_srcs) ensure_source_extracted(s);
+        col_faces.clear();
+        int32_t col_v_off = 0;
+        for (const auto& cm : col_mesh_refs) {
+            std::vector<float> tmp_vp;
+            std::vector<int32_t> tmp_vf;
+            if (extract_triangulated_mesh(*cm.mesh, tmp_vp, tmp_vf)) {
+                for (int32_t idx : tmp_vf) col_faces.push_back(idx + col_v_off);
+                col_v_off += static_cast<int32_t>(tmp_vp.size() / 3);
+            }
+        }
         std::ostringstream mj;
         mj << "{"
            << "\"topology_hash\":\"" << sid << "\","
@@ -736,6 +932,10 @@ void nedo_solve_step(
            << "\"body_contact_radius\":" << body_rad << ","
            << "\"body_contact_stiffness\":" << body_stiff << ","
            << "\"collider_sign_mode\":\"" << json_escape(col_sign_mode) << "\","
+           << "\"compute_energy\":" << (compute_energy ? "true" : "false") << ","
+           << "\"override_self_collision_friction\":" << (override_sc_fric ? "true" : "false") << ","
+           << "\"self_collision_friction\":" << sc_fric << ","
+           << "\"rest_exclusion_radius\":" << rest_excl_rad << ","
            << "\"cloth_contact_radius\":" << cloth_rad << ","
            << "\"cloth_contact_stiffness\":" << cloth_stiff << ","
            << "\"enable_cuda_graph\":" << (cuda_graph ? "true" : "false") << ","
@@ -780,7 +980,9 @@ void nedo_solve_step(
             const auto& s = tet_srcs[i];
             if (i > 0) mj << ",";
             TetMatParams tm = resolve_tet_material(*s.wrapper, has_col_friction, col_friction);
+            bool surf_only = get_bool(*s.wrapper, "surface_only_output", false);
             mj << "{\"start_frame\":" << get_int(*s.wrapper, "start_frame", start_frame) << ","
+               << "\"surface_only_output\":" << (surf_only ? "true" : "false") << ","
                << "\"material\":{"
                << "\"density\":" << tm.density << ","
                << "\"young_modulus\":" << tm.young_modulus << ","
@@ -874,14 +1076,15 @@ void nedo_solve_step(
     }
     if (has_cloth_accel) {
         for (const auto& s : cloth_srcs) {
-            if (s.ext_accel.size() == s.positions.size()) cloth_accel.insert(cloth_accel.end(), s.ext_accel.begin(), s.ext_accel.end());
-            else cloth_accel.insert(cloth_accel.end(), s.positions.size(), 0.0f);
+            size_t nxyz = s.num_verts * 3;
+            if (s.ext_accel.size() == nxyz) cloth_accel.insert(cloth_accel.end(), s.ext_accel.begin(), s.ext_accel.end());
+            else cloth_accel.insert(cloth_accel.end(), nxyz, 0.0f);
         }
         step_blobs.push_back({"ext_accel_cloth", "float32", {static_cast<int64_t>(cloth_accel.size() / 3), 3}, cloth_accel.data(), cloth_accel.size() * sizeof(float)});
     }
     if (has_cloth_drag) {
         for (const auto& s : cloth_srcs) {
-            size_t nv = s.positions.size() / 3;
+            size_t nv = s.num_verts;
             if (s.ext_drag.size() == nv) cloth_drag.insert(cloth_drag.end(), s.ext_drag.begin(), s.ext_drag.end());
             else cloth_drag.insert(cloth_drag.end(), nv, 0.0f);
         }
@@ -895,14 +1098,15 @@ void nedo_solve_step(
     }
     if (has_tet_accel) {
         for (const auto& s : tet_srcs) {
-            if (s.ext_accel.size() == s.positions.size()) tet_accel.insert(tet_accel.end(), s.ext_accel.begin(), s.ext_accel.end());
-            else tet_accel.insert(tet_accel.end(), s.positions.size(), 0.0f);
+            size_t nxyz = s.num_verts * 3;
+            if (s.ext_accel.size() == nxyz) tet_accel.insert(tet_accel.end(), s.ext_accel.begin(), s.ext_accel.end());
+            else tet_accel.insert(tet_accel.end(), nxyz, 0.0f);
         }
         step_blobs.push_back({"ext_accel_tet", "float32", {static_cast<int64_t>(tet_accel.size() / 3), 3}, tet_accel.data(), tet_accel.size() * sizeof(float)});
     }
     if (has_tet_drag) {
         for (const auto& s : tet_srcs) {
-            size_t nv = s.positions.size() / 3;
+            size_t nv = s.num_verts;
             if (s.ext_drag.size() == nv) tet_drag.insert(tet_drag.end(), s.ext_drag.begin(), s.ext_drag.end());
             else tet_drag.insert(tet_drag.end(), nv, 0.0f);
         }
@@ -945,7 +1149,8 @@ void nedo_solve_step(
     std::ostringstream sj;
     sj << "{\"frame\":" << static_cast<int>(std::lround(frame))
        << ",\"fps\":" << fps
-       << ",\"force_reset\":false}";
+       << ",\"force_reset\":false"
+       << ",\"diagnostic_display\":\"" << json_escape(diag_display) << "\"}";
 
     auto resp = IpcClient::instance().step_frame(sid, sj.str(), step_blobs);
     if (!resp.ok) {
@@ -961,54 +1166,195 @@ void nedo_solve_step(
         for (const auto& s : tet_srcs) tet_mesh->push_back(s.mesh);
         return;
     }
-    std::fprintf(stderr, "[NeDO] step_frame(frame=%.1f, fps=%.1f) OK in %.1fms (cache=%d)\n",
-                 frame, fps, resp.step_time_ms, resp.cached_hit ? 1 : 0);
+    // Helper to extract a numeric field from resp.out_json (for diagnostics)
+    auto parse_json_float = [](const std::string& js, const char* key, float def_val = 0.0f) -> float {
+        std::string pat = std::string("\"") + key + "\":";
+        size_t pos = js.find(pat);
+        if (pos == std::string::npos) return def_val;
+        pos += pat.size();
+        while (pos < js.size() && (js[pos] == ' ' || js[pos] == '\t')) ++pos;
+        char* endp = nullptr;
+        float val = std::strtof(js.c_str() + pos, &endp);
+        return (endp != js.c_str() + pos) ? val : def_val;
+    };
+
+    if (compute_energy) {
+        float e_tot = parse_json_float(resp.out_json, "energy_total", 0.0f);
+        float e_el  = parse_json_float(resp.out_json, "energy_elastic", 0.0f);
+        float e_con = parse_json_float(resp.out_json, "energy_contact", 0.0f);
+        std::fprintf(stderr, "[NeDO] step_frame(frame=%.1f) OK in %.1fms | E_total=%.4f (elastic=%.4f, contact=%.4f)\n",
+                     frame, resp.step_time_ms, e_tot, e_el, e_con);
+    } else {
+        std::fprintf(stderr, "[NeDO] step_frame(frame=%.1f, fps=%.1f) OK in %.1fms (cache=%d)\n",
+                     frame, fps, resp.step_time_ms, resp.cached_hit ? 1 : 0);
+    }
     std::fflush(stderr);
 
-    // 8. Scatter simulated vertex positions & velocities (and dynamic torn faces if tearing is active)
+    // Helper to stamp scalar solver metrics onto any Bifrost diagnostic object
+    float step_ms = resp.step_time_ms;
+    float solver_fps = (step_ms > 1e-4f) ? (1000.0f / step_ms) : 0.0f;
+    float e_total = compute_energy ? parse_json_float(resp.out_json, "energy_total", 0.0f) : 0.0f;
+    float e_elast = compute_energy ? parse_json_float(resp.out_json, "energy_elastic", 0.0f) : 0.0f;
+    float e_bend  = compute_energy ? parse_json_float(resp.out_json, "energy_bending", 0.0f) : 0.0f;
+    float e_cont  = compute_energy ? parse_json_float(resp.out_json, "energy_contact", 0.0f) : 0.0f;
+    float e_stit  = compute_energy ? parse_json_float(resp.out_json, "energy_stitch", 0.0f) : 0.0f;
+
+    auto stamp_scalar_metrics = [&](Bifrost::Object& obj) {
+        obj.setProperty(sv("nedo_step_ms"), step_ms);
+        obj.setProperty(sv("nedo_fps"), solver_fps);
+        obj.setProperty(sv("nedo_cached_hit"), resp.cached_hit);
+        auto metrics_obj = Bifrost::createObject();
+        metrics_obj->setProperty(sv("step_ms"), step_ms);
+        metrics_obj->setProperty(sv("fps"), solver_fps);
+        metrics_obj->setProperty(sv("cached_hit"), resp.cached_hit);
+        if (compute_energy) {
+            obj.setProperty(sv("nedo_energy_total"), e_total);
+            obj.setProperty(sv("nedo_energy_elastic"), e_elast);
+            obj.setProperty(sv("nedo_energy_bending"), e_bend);
+            obj.setProperty(sv("nedo_energy_contact"), e_cont);
+            obj.setProperty(sv("nedo_energy_stitch"), e_stit);
+            metrics_obj->setProperty(sv("energy_total"), e_total);
+            metrics_obj->setProperty(sv("energy_elastic"), e_elast);
+            metrics_obj->setProperty(sv("energy_bending"), e_bend);
+            metrics_obj->setProperty(sv("energy_contact"), e_cont);
+            metrics_obj->setProperty(sv("energy_stitch"), e_stit);
+        }
+        obj.setProperty(sv("nedo_metrics"), Amino::Ptr<Bifrost::Object>(std::move(metrics_obj)));
+    };
+
+    bool visual_diag = (diag_display != "Off" && !diag_display.empty());
+    bool diag_is_speed = (diag_display == "Velocity / Speed");
+    const char* diag_prop_name =
+        (diag_display == "Strain / Stretch")   ? "nedo_strain" :
+        (diag_display == "Contact Force")      ? "nedo_contact_force" :
+        (diag_display == "Bending / Creases")  ? "nedo_bending" :
+        (diag_display == "Constraint Tension") ? "nedo_constraint_tension" :
+                                                 "nedo_speed";
+
+    // Build unified per-vertex scalar array & heatmap range when visual diagnostics are enabled
+    std::vector<float> all_diag_vals;
+    float diag_scale_max = diag_range;
+    if (visual_diag) {
+        size_t total_out_v = resp.positions.size() / 3;
+        if (diag_is_speed) {
+            all_diag_vals.resize(total_out_v, 0.0f);
+            for (size_t v = 0; v < total_out_v; ++v) {
+                if (v * 3 + 2 < resp.velocities.size()) {
+                    float vx = resp.velocities[v * 3 + 0];
+                    float vy = resp.velocities[v * 3 + 1];
+                    float vz = resp.velocities[v * 3 + 2];
+                    all_diag_vals[v] = std::sqrt(vx * vx + vy * vy + vz * vz);
+                }
+            }
+        } else if (resp.diag_values.size() == total_out_v) {
+            all_diag_vals = resp.diag_values;
+        } else {
+            all_diag_vals.assign(total_out_v, 0.0f);
+        }
+        if (diag_scale_max <= 1e-6f) {
+            float floor_v = (diag_display == "Strain / Stretch")   ? 0.25f :
+                            (diag_display == "Contact Force")      ? 5.0f  :
+                            (diag_display == "Bending / Creases")  ? 0.5f  :
+                            (diag_display == "Constraint Tension") ? 5.0f  : 50.0f;
+            float max_v = floor_v;
+            for (float v : all_diag_vals) {
+                if (v > max_v) max_v = v;
+            }
+            diag_scale_max = max_v;
+        }
+    }
+
+    auto heatmap_rgb = [](float t) -> float3 {
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        // 5-stop scientific Blue -> Cyan -> Green -> Yellow -> Red ramp
+        static const float3 stops[5] = {
+            {0.08f, 0.20f, 0.85f},
+            {0.05f, 0.78f, 0.90f},
+            {0.15f, 0.85f, 0.25f},
+            {0.98f, 0.85f, 0.10f},
+            {0.95f, 0.12f, 0.08f},
+        };
+        float x = t * 4.0f;
+        int i = static_cast<int>(x);
+        if (i >= 4) return stops[4];
+        float f = x - static_cast<float>(i);
+        return {
+            stops[i].x + (stops[i + 1].x - stops[i].x) * f,
+            stops[i].y + (stops[i + 1].y - stops[i].y) * f,
+            stops[i].z + (stops[i + 1].z - stops[i].z) * f,
+        };
+    };
+
+    auto set_point_prop_f = [](Bifrost::Object& obj, const char* name, Amino::MutablePtr<Amino::Array<float>> arr) {
+        auto gp = Bifrost::createObject();
+        Bifrost::Geometry::populateDataGeoProperty(0.0f, Amino::Ptr<Amino::Array<float>>(std::move(arr)), Bifrost::Geometry::sPointComp, *gp);
+        obj.setProperty(sv(name), Amino::Ptr<Bifrost::Object>(std::move(gp)));
+    };
+    auto set_point_prop_f3 = [](Bifrost::Object& obj, const char* name, Amino::MutablePtr<Amino::Array<float3>> arr) {
+        auto gp = Bifrost::createObject();
+        float3 def_c{0.08f, 0.20f, 0.85f};
+        Bifrost::Geometry::populateDataGeoProperty(def_c, Amino::Ptr<Amino::Array<float3>>(std::move(arr)), Bifrost::Geometry::sPointComp, *gp);
+        obj.setProperty(sv(name), Amino::Ptr<Bifrost::Object>(std::move(gp)));
+    };
+
+    if (!visual_diag) {
+        auto diag_obj = Bifrost::createObject();
+        stamp_scalar_metrics(*diag_obj);
+        diagnostic_geo->push_back(Amino::Ptr<Bifrost::Object>(std::move(diag_obj)));
+    }
+
+    // 8. Scatter simulated vertex positions & velocities (and dynamic torn faces / surface-only tet faces)
     size_t cursor = 0;
     size_t face_cursor = 0;
     size_t vert_base = 0;
-    auto write_mesh = [&](const SourceData& s, size_t cloth_idx, bool is_cloth) -> Amino::Ptr<Bifrost::Object> {
+    size_t tet_face_cursor = 0;
+    size_t diag_vert_cursor = 0;
+    auto write_mesh = [&](const SourceData& s, size_t idx, bool is_cloth) -> Amino::Ptr<Bifrost::Object> {
         auto mesh_copy = s.mesh;
         auto out_obj = mesh_copy.toMutable();
-        size_t nv_orig = s.positions.size() / 3;
-        bool dyn_topo = is_cloth && resp.has_topology
-            && cloth_idx < resp.cloth_counts.size()
-            && cloth_idx < resp.cloth_face_counts.size();
-        size_t nv = dyn_topo ? resp.cloth_counts[cloth_idx] : nv_orig;
+        size_t nv_orig = s.num_verts;
+        bool dyn_cloth = is_cloth && resp.has_topology
+            && idx < resp.cloth_counts.size()
+            && idx < resp.cloth_face_counts.size();
+        bool surf_tet = (!is_cloth) && resp.has_tet_surface
+            && idx < resp.tet_counts.size()
+            && idx < resp.tet_face_counts.size()
+            && resp.tet_face_counts[idx] > 0;
+        size_t nv = dyn_cloth ? resp.cloth_counts[idx]
+                  : (surf_tet ? resp.tet_counts[idx] : nv_orig);
         if (cursor + nv * 3 <= resp.positions.size()) {
-            auto pos_guard = Bifrost::Geometry::createDataGeoPropGuard<float3>(
-                *out_obj, Bifrost::Geometry::sPointPosition);
-            if (pos_guard) {
-                auto& dst = pos_guard.data();
-                if (dst.size() != nv) dst.resize(nv);
-                for (size_t v = 0; v < nv; ++v) {
-                    dst[v].x = resp.positions[cursor + v * 3 + 0];
-                    dst[v].y = resp.positions[cursor + v * 3 + 1];
-                    dst[v].z = resp.positions[cursor + v * 3 + 2];
+            {
+                auto pos_guard = Bifrost::Geometry::createDataGeoPropGuard<float3>(
+                    *out_obj, Bifrost::Geometry::sPointPosition);
+                if (pos_guard) {
+                    auto& dst = pos_guard.data();
+                    if (dst.size() != nv) dst.resize(nv);
+                    if (nv > 0) std::memcpy(dst.data(), resp.positions.data() + cursor, nv * sizeof(float3));
                 }
             }
             if (auto vel_guard = Bifrost::Geometry::createDataGeoPropGuard<float3>(*out_obj, sv("point_velocity"))) {
                 auto& vdst = vel_guard.data();
                 if (cursor + nv * 3 <= resp.velocities.size()) {
                     if (vdst.size() != nv) vdst.resize(nv);
-                    for (size_t v = 0; v < nv; ++v) {
-                        vdst[v].x = resp.velocities[cursor + v * 3 + 0];
-                        vdst[v].y = resp.velocities[cursor + v * 3 + 1];
-                        vdst[v].z = resp.velocities[cursor + v * 3 + 2];
-                    }
+                    if (nv > 0) std::memcpy(vdst.data(), resp.velocities.data() + cursor, nv * sizeof(float3));
                 }
             }
-            if (dyn_topo) {
-                size_t nf = resp.cloth_face_counts[cloth_idx];
-                if (face_cursor + nf * 3 <= resp.faces.size()) {
+            if (dyn_cloth || surf_tet) {
+                size_t nf = dyn_cloth ? resp.cloth_face_counts[idx] : resp.tet_face_counts[idx];
+                const auto& src_faces = dyn_cloth ? resp.faces : resp.tet_faces;
+                size_t& cur_f = dyn_cloth ? face_cursor : tet_face_cursor;
+                if (cur_f + nf * 3 <= src_faces.size()) {
                     if (auto fv_guard = Bifrost::Geometry::createDataGeoPropGuard<Index>(*out_obj, Bifrost::Geometry::sFaceVertex)) {
                         auto& fv = fv_guard.data();
                         fv.resize(nf * 3);
                         for (size_t k = 0; k < nf * 3; ++k) {
-                            int32_t gvid = resp.faces[face_cursor + k];
-                            fv[k] = static_cast<Index>(gvid >= static_cast<int32_t>(vert_base) ? (gvid - static_cast<int32_t>(vert_base)) : gvid);
+                            int32_t gvid = src_faces[cur_f + k];
+                            if (dyn_cloth) {
+                                fv[k] = static_cast<Index>(gvid >= static_cast<int32_t>(vert_base) ? (gvid - static_cast<int32_t>(vert_base)) : gvid);
+                            } else {
+                                fv[k] = static_cast<Index>(gvid);
+                            }
                         }
                     }
                     if (auto fo_guard = Bifrost::Geometry::createDataGeoPropGuard<Index>(*out_obj, Bifrost::Geometry::sFaceOffset)) {
@@ -1018,9 +1364,7 @@ void nedo_solve_step(
                             fo[f] = static_cast<Index>(f * 3);
                         }
                     }
-                    // Clear ALL stale per-vertex / per-face-vertex attributes (including Maya *_index & *_tag
-                    // arrays from quad topology) whose element counts no longer match triangulated/torn topology,
-                    // otherwise Viewport 2.0's Bifrost renderer rejects the mesh and draws nothing!
+                    // Clear stale per-vertex / per-face-vertex attributes whose counts no longer match
                     if (auto keys = out_obj->keys()) {
                         for (const auto& k : *keys) {
                             std::string ks(k.c_str(), k.size());
@@ -1036,13 +1380,36 @@ void nedo_solve_step(
                             }
                         }
                     }
-                    // Update Bifrost geometry component element counts
                     Bifrost::Geometry::setElementCount(Bifrost::Geometry::sPointComp, static_cast<Amino::uint_t>(nv), *out_obj);
                     Bifrost::Geometry::setElementCount(Bifrost::Geometry::sFaceComp, static_cast<Amino::uint_t>(nf), *out_obj);
                     Bifrost::Geometry::setElementCount(Bifrost::Geometry::sFaceVertexComp, static_cast<Amino::uint_t>(nf * 3), *out_obj);
-                    face_cursor += nf * 3;
+                    cur_f += nf * 3;
                 }
-                vert_base += nv;
+                if (dyn_cloth) vert_base += nv;
+            }
+            if (visual_diag && diag_vert_cursor + nv <= all_diag_vals.size()) {
+                auto scalar_arr = Amino::newMutablePtr<Amino::Array<float>>();
+                scalar_arr->resize(nv);
+                auto color_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+                color_arr->resize(nv);
+                float inv_max = 1.0f / std::max(diag_scale_max, 1e-6f);
+                for (size_t v = 0; v < nv; ++v) {
+                    float val = all_diag_vals[diag_vert_cursor + v];
+                    (*scalar_arr)[v] = val;
+                    (*color_arr)[v] = heatmap_rgb(val * inv_max);
+                }
+                // Attach per-point scalar property directly onto cloth_mesh / tet_mesh (for point_scope)
+                set_point_prop_f(*out_obj, diag_prop_name, std::move(scalar_arr));
+                // Push an independent copy with nedo_diag_color + scalar metrics into diagnostic_geo (for surface heatmap)
+                Amino::Ptr<Bifrost::Object> finished_ptr(std::move(out_obj));
+                auto diag_copy_ref = finished_ptr; // refcount=2 so toMutable() performs copy-on-write without nulling finished_ptr
+                auto diag_mesh = diag_copy_ref.toMutable();
+                set_point_prop_f3(*diag_mesh, "nedo_diag_color", std::move(color_arr));
+                stamp_scalar_metrics(*diag_mesh);
+                diagnostic_geo->push_back(Amino::Ptr<Bifrost::Object>(std::move(diag_mesh)));
+                diag_vert_cursor += nv;
+                cursor += nv * 3;
+                return finished_ptr;
             }
             cursor += nv * 3;
         }
@@ -1051,6 +1418,45 @@ void nedo_solve_step(
 
     for (size_t i = 0; i < cloth_srcs.size(); ++i) cloth_mesh->push_back(write_mesh(cloth_srcs[i], i, true));
     for (size_t i = 0; i < tet_srcs.size(); ++i) tet_mesh->push_back(write_mesh(tet_srcs[i], i, false));
+
+    // Emit live 2-point Bifrost strands for intact glue/stitch/attach bonds when in Constraint Tension mode
+    if (visual_diag && !resp.diag_strand_pts.empty() && (resp.diag_strand_pts.size() % 6 == 0)) {
+        size_t n_bonds = resp.diag_strand_pts.size() / 6;
+        size_t n_pts = n_bonds * 2;
+        auto strand_obj = Bifrost::createObject();
+
+        auto sp_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+        sp_arr->resize(n_pts);
+        std::memcpy(sp_arr->data(), resp.diag_strand_pts.data(), n_pts * sizeof(float3));
+
+        auto so_arr = Amino::newMutablePtr<Amino::Array<Index>>();
+        so_arr->resize(n_bonds + 1);
+        for (size_t b = 0; b <= n_bonds; ++b) (*so_arr)[b] = static_cast<Index>(b * 2);
+
+        Bifrost::Geometry::populateStrand(
+            Amino::Ptr<Amino::Array<float3>>(std::move(sp_arr)),
+            Amino::Ptr<Amino::Array<Index>>(std::move(so_arr)),
+            *strand_obj);
+
+        auto sz_arr = Amino::newMutablePtr<Amino::Array<float>>();
+        sz_arr->resize(n_pts, 0.35f);
+        set_point_prop_f(*strand_obj, "point_size", std::move(sz_arr));
+
+        auto sc_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+        sc_arr->resize(n_pts);
+        float inv_max = 1.0f / std::max(diag_scale_max, 1e-6f);
+        for (size_t b = 0; b < n_bonds; ++b) {
+            float v = (b < resp.diag_strand_vals.size()) ? resp.diag_strand_vals[b] : 0.0f;
+            // Bright cyan-green at rest (0.25) ramping to yellow/red under tension so intact bonds are clearly visible on frame 1!
+            float t = std::max(0.25f, v * inv_max);
+            float3 col = heatmap_rgb(t);
+            (*sc_arr)[b * 2 + 0] = col;
+            (*sc_arr)[b * 2 + 1] = col;
+        }
+        set_point_prop_f3(*strand_obj, "nedo_diag_color", std::move(sc_arr));
+        stamp_scalar_metrics(*strand_obj);
+        diagnostic_geo->push_back(Amino::Ptr<Bifrost::Object>(std::move(strand_obj)));
+    }
 }
 
 namespace {
