@@ -127,6 +127,11 @@ class SubSolverState:
     had_sleeping: bool = False
     init_stitch_indices: torch.Tensor | None = None
     init_attachment_ids: torch.Tensor | None = None
+    # v1.2.0: Optional Surface-Only Tet Output (compacted exterior boundary vertices & faces)
+    tet_surface_gather_idx: torch.Tensor | None = None
+    tet_surface_faces_np: np.ndarray | None = None
+    tet_out_counts: list[int] = field(default_factory=list)
+    tet_surface_face_counts: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -161,6 +166,15 @@ class SimulationSession:
     tet_start_frames: list[int] = field(default_factory=list)
     active_cloth_ids: list[int] = field(default_factory=list)
     active_tet_ids: list[int] = field(default_factory=list)
+    compute_energy: bool = False
+    last_diagnostics: dict[str, float] = field(default_factory=dict)
+    last_tet_faces: np.ndarray | None = None
+    last_tet_counts: list[int] = field(default_factory=list)
+    last_tet_face_counts: list[int] = field(default_factory=list)
+    last_diag_values: np.ndarray | None = None
+    last_diag_mode: str = "Off"
+    last_diag_strand_pts: np.ndarray | None = None
+    last_diag_strand_vals: np.ndarray | None = None
 
     def _active_domains(self) -> tuple[SubSolverState, ...]:
         return tuple(d for d in (self.hybrid_domain, self.cloth_domain, self.tet_domain) if d is not None)
@@ -574,6 +588,9 @@ class SimulationSession:
 
     def reset(self) -> None:
         for dom in self._active_domains():
+            dom.last_attach_targets_m = None
+            if isinstance(dom.solver.energy, StitchEnergy):
+                dom.solver.energy.targets = None
             if dom.init_stitch_indices is not None:
                 dom.constraints.stitch_indices = dom.init_stitch_indices.clone()
             if dom.init_attachment_ids is not None:
@@ -627,30 +644,184 @@ class SimulationSession:
             if isinstance(dom.solver.energy, BreakableStitchEnergy):
                 dom.solver.energy.reset_weights()
             self._apply_sleeping_park(dom, self.start_frame)
+        self.last_diagnostics.clear()
+        self.last_diag_values = None
+        self.last_diag_strand_pts = None
+        self.last_diag_strand_vals = None
         self.last_frame = self.start_frame
         self.frame_cache.clear()
 
-    def _pack_current_maya_outputs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    def _compute_vertex_diagnostics(self, mode: str) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        """Compute per-vertex diagnostic scalar array + optional live bond strands (Constraint Tension)."""
+        if mode not in ("Strain / Stretch", "Contact Force", "Bending / Creases", "Constraint Tension"):
+            return None, None, None
+        parts: list[np.ndarray] = []
+        strand_pts_parts: list[np.ndarray] = []
+        strand_val_parts: list[np.ndarray] = []
+        inv_s = 1.0 / self.scene_scale if self.scene_scale > 0 else 1.0
+        with torch.no_grad():
+            for dom in self._active_domains():
+                pos = dom.state.positions
+                nv = len(pos)
+                vals = torch.zeros(nv, dtype=torch.float32, device=pos.device)
+                if mode == "Strain / Stretch":
+                    rest = dom.rest_positions_m
+                    edges = getattr(dom.solver.model, "edges", None)
+                    if (edges is None or len(edges) == 0) and hasattr(dom.solver.model, "faces") and len(dom.solver.model.faces) > 0:
+                        f = dom.solver.model.faces
+                        edges = torch.cat([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]], dim=0)
+                    if edges is not None and len(edges) > 0 and len(rest) == nv:
+                        e0 = edges[:, 0].long()
+                        e1 = edges[:, 1].long()
+                        l0 = torch.linalg.norm(rest[e1] - rest[e0], dim=-1).clamp_min(1e-6)
+                        l1 = torch.linalg.norm(pos[e1] - pos[e0], dim=-1)
+                        strain_e = torch.abs(l1 / l0 - 1.0)
+                        vals.scatter_reduce_(0, e0, strain_e, reduce="amax", include_self=True)
+                        vals.scatter_reduce_(0, e1, strain_e, reduce="amax", include_self=True)
+                elif mode == "Contact Force":
+                    # Read active body contact planes (works with both CUDA Graph resident state and standard step)
+                    bc = getattr(dom.state, "body_contact", None)
+                    ig = getattr(dom.solver, "iteration_graph", None)
+                    if bc is None and ig is not None:
+                        bc = getattr(ig, "body", None)
+                    if bc is not None and hasattr(bc, "collision_points") and len(bc.collision_points) == nv:
+                        r_b = float(dom.solver.model.config.body_contact_radius)
+                        k_b = float(dom.solver.model.config.body_contact_stiffness)
+                        if k_b > 0.0 and r_b > 0.0:
+                            pts = bc.collision_points
+                            nrm = bc.collision_normals
+                            valid = (nrm.square().sum(dim=-1) > 1e-8)
+                            dist = ((pos[:, None, :] - pts) * nrm).sum(dim=-1)
+                            pen = torch.where(valid, torch.clamp(r_b * 1.25 - dist, min=0.0), torch.zeros_like(dist))
+                            vals.add_(k_b * pen.amax(dim=-1))
+                    # Read active self-collision pairs (CUDA Graph active_pairs or host collision_snapshot)
+                    contacts = None
+                    if ig is not None and getattr(ig, "resident", None) is not None:
+                        try:
+                            contacts = ig.active_pairs()
+                        except Exception:
+                            contacts = None
+                    if contacts is None:
+                        snap = getattr(dom.state, "collision_snapshot", None)
+                        contacts = getattr(snap, "contacts", None) if snap is not None else None
+                    if contacts is not None and len(contacts.vertex_ids) > 0 and hasattr(dom.solver.model, "faces") and len(dom.solver.model.faces) > 0:
+                        r_c = float(dom.solver.model.config.cloth_contact_radius)
+                        k_c = float(dom.solver.model.config.cloth_contact_stiffness)
+                        if k_c > 0.0 and r_c > 0.0:
+                            v_ids = contacts.vertex_ids.long()
+                            f_ids = contacts.face_ids.long()
+                            f_verts = dom.solver.model.faces[f_ids]
+                            f_pts = pos[f_verts]
+                            fn = torch.cross(f_pts[:, 1] - f_pts[:, 0], f_pts[:, 2] - f_pts[:, 0], dim=-1)
+                            fn_norm = torch.linalg.norm(fn, dim=-1, keepdim=True).clamp_min(1e-8)
+                            dist = torch.abs(((pos[v_ids] - f_pts[:, 0]) * (fn / fn_norm)).sum(dim=-1))
+                            pen_c = torch.clamp(r_c * 1.25 - dist, min=0.0) * k_c
+                            vals.scatter_add_(0, v_ids, pen_c)
+                            vals.scatter_add_(0, f_verts[:, 0].long(), pen_c * 0.333)
+                            vals.scatter_add_(0, f_verts[:, 1].long(), pen_c * 0.333)
+                            vals.scatter_add_(0, f_verts[:, 2].long(), pen_c * 0.333)
+                elif mode == "Bending / Creases":
+                    bi = getattr(dom.solver.model, "bending_indices", None)
+                    bw = getattr(dom.solver.model, "bending_weight", None)
+                    if bi is not None and len(bi) > 0:
+                        i0, i1, i2, i3 = bi[:, 0].long(), bi[:, 1].long(), bi[:, 2].long(), bi[:, 3].long()
+                        e = pos[i1] - pos[i0]
+                        n_l = torch.cross(e, pos[i2] - pos[i0], dim=-1)
+                        n_r = torch.cross(pos[i3] - pos[i0], e, dim=-1)
+                        n_l = n_l / torch.linalg.norm(n_l, dim=-1, keepdim=True).clamp_min(1e-8)
+                        n_r = n_r / torch.linalg.norm(n_r, dim=-1, keepdim=True).clamp_min(1e-8)
+                        # 0.0 = flat, 1.0 = 90-deg fold, 2.0 = 180-deg sharp crease
+                        bend_val = torch.clamp(1.0 - (n_l * n_r).sum(dim=-1), min=0.0)
+                        if bw is not None and len(bw) == len(bend_val):
+                            bend_val = bend_val * (bw > 0.0).to(bend_val.dtype)
+                        vals.scatter_reduce_(0, i0, bend_val, reduce="amax", include_self=True)
+                        vals.scatter_reduce_(0, i1, bend_val, reduce="amax", include_self=True)
+                elif mode == "Constraint Tension":
+                    en = dom.solver.energy
+                    if isinstance(en, StitchEnergy):
+                        if len(en.indices) > 0 and en.stiffness > 0.0:
+                            i0, i1, i2 = en.indices[:, 0].long(), en.indices[:, 1].long(), en.indices[:, 2].long()
+                            r = en.ratios.unsqueeze(-1)
+                            p0 = pos[i0]
+                            p1 = pos[i1] + r * (pos[i2] - pos[i1])
+                            gap = p0 - p1
+                            w = getattr(en, "active_weights", None)
+                            eff_k = en.stiffness * w if (w is not None and len(w) == len(i0)) else en.stiffness
+                            f_mag = torch.linalg.norm(gap, dim=-1) * eff_k
+                            vals.scatter_add_(0, i0, f_mag)
+                            vals.scatter_add_(0, i1, f_mag * (1.0 - en.ratios))
+                            vals.scatter_add_(0, i2, f_mag * en.ratios)
+                            # Emit live 2-point bond strands for all intact (weight > 0) glue/stitch bonds
+                            intact = (w > 0.0) if (w is not None and len(w) == len(i0)) else torch.ones(len(i0), dtype=torch.bool, device=pos.device)
+                            if intact.any():
+                                segs = torch.stack([p0[intact], p1[intact]], dim=1) * inv_s  # (B, 2, 3)
+                                strand_pts_parts.append(segs.reshape(-1, 3).detach().cpu().numpy().astype(np.float32, copy=False))
+                                strand_val_parts.append(f_mag[intact].detach().cpu().numpy().astype(np.float32, copy=False))
+                        if len(en.attachment_ids) > 0 and en.attachment_stiffness > 0.0:
+                            att_targets = getattr(dom, "last_attach_targets_m", None)
+                            if att_targets is None:
+                                att_targets = en.targets
+                            if att_targets is not None and len(att_targets) == len(en.attachment_ids):
+                                aids = en.attachment_ids.long()
+                                p_a = pos[aids]
+                                gap = p_a - att_targets
+                                aw = getattr(en, "attachment_weights", None)
+                                eff_ak = en.attachment_stiffness * aw if (aw is not None and len(aw) == len(aids)) else en.attachment_stiffness
+                                f_att = torch.linalg.norm(gap, dim=-1) * eff_ak
+                                vals.scatter_add_(0, aids, f_att)
+                                # Emit live 2-point spring strands from attached vertices to their current animated target points
+                                active_a = (aw > 0.0) if (aw is not None and len(aw) == len(aids)) else torch.ones(len(aids), dtype=torch.bool, device=pos.device)
+                                if active_a.any():
+                                    a_segs = torch.stack([p_a[active_a], att_targets[active_a]], dim=1) * inv_s
+                                    strand_pts_parts.append(a_segs.reshape(-1, 3).detach().cpu().numpy().astype(np.float32, copy=False))
+                                    strand_val_parts.append(f_att[active_a].detach().cpu().numpy().astype(np.float32, copy=False))
+                if dom.tet_surface_gather_idx is not None:
+                    vals = vals[dom.tet_surface_gather_idx]
+                parts.append(vals.detach().cpu().numpy().astype(np.float32, copy=False))
+        v_out = np.concatenate(parts, axis=0) if parts else None
+        sp_out = np.concatenate(strand_pts_parts, axis=0) if strand_pts_parts else None
+        sv_out = np.concatenate(strand_val_parts, axis=0) if strand_val_parts else None
+        return v_out, sp_out, sv_out
+
+    def _pack_current_maya_outputs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
         inv_s = 1.0 / self.scene_scale if self.scene_scale > 0 else 1.0
         pos_parts: list[np.ndarray] = []
         vel_parts: list[np.ndarray] = []
         faces_out: np.ndarray | None = None
+        tet_faces_out: np.ndarray | None = None
         for dom in self._active_domains():
-            p_np = (dom.state.positions.detach().cpu().numpy() * inv_s).astype(np.float32)
-            v_np = (dom.state.velocity.detach().cpu().numpy() * inv_s).astype(np.float32)
-            # Display sleeping sources at their static init pose (never underground parked offset)
-            for v0, v1, sf in dom.source_start_frames:
-                if sf > self.last_frame:
-                    p_np[v0:v1] = (dom.init_positions_m[v0:v1].detach().cpu().numpy() * inv_s).astype(np.float32)
-                    v_np[v0:v1] = 0.0
+            if dom.tet_surface_gather_idx is not None:
+                # Gather only exterior boundary tet vertices (+ all cloth vertices if hybrid) on GPU!
+                pos_src = dom.state.positions
+                vel_src = dom.state.velocity
+                has_sleeping = any(sf > self.last_frame for _, _, sf in dom.source_start_frames)
+                if has_sleeping:
+                    pos_src = pos_src.clone()
+                    vel_src = vel_src.clone()
+                    for v0, v1, sf in dom.source_start_frames:
+                        if sf > self.last_frame:
+                            pos_src[v0:v1].copy_(dom.init_positions_m[v0:v1])
+                            vel_src[v0:v1].zero_()
+                p_np = (pos_src[dom.tet_surface_gather_idx].detach().cpu().numpy() * inv_s).astype(np.float32)
+                v_np = (vel_src[dom.tet_surface_gather_idx].detach().cpu().numpy() * inv_s).astype(np.float32)
+                if dom.tet_surface_faces_np is not None and len(dom.tet_surface_faces_np) > 0:
+                    tet_faces_out = dom.tet_surface_faces_np
+            else:
+                p_np = (dom.state.positions.detach().cpu().numpy() * inv_s).astype(np.float32)
+                v_np = (dom.state.velocity.detach().cpu().numpy() * inv_s).astype(np.float32)
+                # Display sleeping sources at their static init pose (never underground parked offset)
+                for v0, v1, sf in dom.source_start_frames:
+                    if sf > self.last_frame:
+                        p_np[v0:v1] = (dom.init_positions_m[v0:v1].detach().cpu().numpy() * inv_s).astype(np.float32)
+                        v_np[v0:v1] = 0.0
             pos_parts.append(p_np)
             vel_parts.append(v_np)
             if dom.enable_tearing and dom.curr_faces_np is not None:
                 faces_out = dom.curr_faces_np.astype(np.int32)
         if not pos_parts:
             empty = np.zeros((0, 3), dtype=np.float32)
-            return empty, empty, None
-        return np.concatenate(pos_parts, axis=0), np.concatenate(vel_parts, axis=0), faces_out
+            return empty, empty, None, None
+        return np.concatenate(pos_parts, axis=0), np.concatenate(vel_parts, axis=0), faces_out, tet_faces_out
 
     def _build_custom_attach_m(
         self, dom: SubSolverState, extra_arrays: dict[str, np.ndarray] | None
@@ -694,14 +865,15 @@ class SimulationSession:
                 if arr is None:
                     continue
                 n_s = b["end"] - b["start"]
+                sc = float(b.get("stiff_scale", 1.0))
                 if b["kind"] == "glue" and b["local_ids"] is not None and len(arr) == b.get("src_len", -1):
-                    w_np[b["start"]:b["end"]] = np.clip(arr[b["local_ids"]].astype(np.float32), 0.0, 1e6)
+                    w_np[b["start"]:b["end"]] = np.clip(arr[b["local_ids"]].astype(np.float32), 0.0, 1e6) * sc
                     changed = True
                 elif len(arr) == n_s:
-                    w_np[b["start"]:b["end"]] = np.clip(arr.astype(np.float32), 0.0, 1e6)
+                    w_np[b["start"]:b["end"]] = np.clip(arr.astype(np.float32), 0.0, 1e6) * sc
                     changed = True
                 elif len(arr) == 1:
-                    w_np[b["start"]:b["end"]] = float(np.clip(arr[0], 0.0, 1e6))
+                    w_np[b["start"]:b["end"]] = float(np.clip(arr[0], 0.0, 1e6)) * sc
                     changed = True
             if changed:
                 se.set_stitch_weights(torch.as_tensor(w_np, dtype=torch.float32, device=self.device))
@@ -713,14 +885,15 @@ class SimulationSession:
                 arr = extra_arrays.get(b["key"])
                 if arr is None:
                     continue
+                sc = float(b.get("stiff_scale", 1.0))
                 if len(arr) == b["raw_len"]:
-                    aw_np[b["start"]:b["end"]] = np.clip(arr[b["raw_mask"]][b["kept_idx"]].astype(np.float32), 0.0, 1e6)
+                    aw_np[b["start"]:b["end"]] = np.clip(arr[b["raw_mask"]][b["kept_idx"]].astype(np.float32), 0.0, 1e6) * sc
                     changed = True
                 elif b["src_len"] > 0 and len(arr) == b["src_len"]:
-                    aw_np[b["start"]:b["end"]] = np.clip(arr[b["local_ids"]].astype(np.float32), 0.0, 1e6)
+                    aw_np[b["start"]:b["end"]] = np.clip(arr[b["local_ids"]].astype(np.float32), 0.0, 1e6) * sc
                     changed = True
                 elif len(arr) == 1:
-                    aw_np[b["start"]:b["end"]] = float(np.clip(arr[0], 0.0, 1e6))
+                    aw_np[b["start"]:b["end"]] = float(np.clip(arr[0], 0.0, 1e6)) * sc
                     changed = True
             if changed:
                 se.set_attachment_weights(torch.as_tensor(aw_np, dtype=torch.float32, device=self.device))
@@ -832,13 +1005,28 @@ class SimulationSession:
 
         if has_breakable:
             terms = {}
-            for ctrl in controls:
-                terms = dom.solver.step_many(dom.state, [ctrl], compute_last_energy=False)
+            for si, ctrl in enumerate(controls):
+                want_e = self.compute_energy and (si == len(controls) - 1)
+                terms = dom.solver.step_many(dom.state, [ctrl], compute_last_energy=want_e)
                 dom.solver.energy.update_broken(dom.state.positions)
         else:
-            terms = dom.solver.step_many(dom.state, controls, compute_last_energy=False)
+            terms = dom.solver.step_many(dom.state, controls, compute_last_energy=self.compute_energy)
         dom.body_prev_m = body_next_m.clone()
         dom.custom_attach_prev_m = custom_attach_next_m.clone()
+        if controls and controls[-1].attachment_targets is not None:
+            dom.last_attach_targets_m = controls[-1].attachment_targets.detach().clone()
+
+        if self.compute_energy and terms:
+            e_tot = sum(float(v) for v in terms.values())
+            e_el = float(terms.get("elasticity", terms.get("tet_elasticity", 0.0)))
+            e_bd = float(terms.get("bending", 0.0))
+            e_con = float(terms.get("body_contact", 0.0)) + float(terms.get("cloth_contact", 0.0)) + float(terms.get("pair_contact", 0.0))
+            e_st = float(terms.get("stitch", 0.0)) + float(terms.get("attachment", 0.0))
+            self.last_diagnostics["energy_total"] = self.last_diagnostics.get("energy_total", 0.0) + e_tot
+            self.last_diagnostics["energy_elastic"] = self.last_diagnostics.get("energy_elastic", 0.0) + e_el
+            self.last_diagnostics["energy_bending"] = self.last_diagnostics.get("energy_bending", 0.0) + e_bd
+            self.last_diagnostics["energy_contact"] = self.last_diagnostics.get("energy_contact", 0.0) + e_con
+            self.last_diagnostics["energy_stitch"] = self.last_diagnostics.get("energy_stitch", 0.0) + e_st
 
         # Keep still-sleeping deferred sources parked safely underground (0.01 ms GPU copy)
         if self.has_deferred_sources:
@@ -962,16 +1150,23 @@ class SimulationSession:
         ext_drag_tet: np.ndarray | None,
         force_reset: bool = False,
         extra_arrays: dict[str, np.ndarray] | None = None,
+        diagnostic_display: str = "Off",
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, list[int], list[int], float, bool]:
         """Advance or fetch simulated vertex positions, velocities, & optional dynamic faces for `frame`."""
         t0 = time.perf_counter()
 
         def _get_counts():
             if self.hybrid_domain is not None:
-                return list(self.hybrid_domain.cloth_counts), list(self.hybrid_domain.cloth_face_counts)
-            if self.cloth_domain is not None:
-                return list(self.cloth_domain.cloth_counts or self.cloth_domain.vertex_counts), list(self.cloth_domain.cloth_face_counts)
-            return [], []
+                c_cnt = list(self.hybrid_domain.cloth_counts)
+                cf_cnt = list(self.hybrid_domain.cloth_face_counts)
+                t_cnt = list(self.hybrid_domain.tet_out_counts or self.hybrid_domain.tet_counts)
+                tf_cnt = list(self.hybrid_domain.tet_surface_face_counts)
+                return c_cnt, cf_cnt, t_cnt, tf_cnt
+            c_cnt = list(self.cloth_domain.cloth_counts or self.cloth_domain.vertex_counts) if self.cloth_domain else []
+            cf_cnt = list(self.cloth_domain.cloth_face_counts) if self.cloth_domain else []
+            t_cnt = list(self.tet_domain.tet_out_counts or self.tet_domain.vertex_counts) if self.tet_domain else []
+            tf_cnt = list(self.tet_domain.tet_surface_face_counts) if self.tet_domain else []
+            return c_cnt, cf_cnt, t_cnt, tf_cnt
 
         # Reset at start_frame or explicit reset
         if force_reset or frame <= self.start_frame:
@@ -984,22 +1179,61 @@ class SimulationSession:
             for dom in self._active_domains():
                 dom.body_prev_m = body_m.clone()
                 dom.custom_attach_prev_m = self._build_custom_attach_m(dom, extra_arrays)
-            pos, vel, faces = self._pack_current_maya_outputs()
-            c_cnt, cf_cnt = _get_counts()
+            pos, vel, faces, tet_faces = self._pack_current_maya_outputs()
+            c_cnt, cf_cnt, t_cnt, tf_cnt = _get_counts()
+            self.last_tet_faces = tet_faces
+            self.last_tet_counts = t_cnt
+            self.last_tet_face_counts = tf_cnt
+            diag_v, diag_sp, diag_sv = self._compute_vertex_diagnostics(diagnostic_display)
+            self.last_diag_values = diag_v
+            self.last_diag_strand_pts = diag_sp
+            self.last_diag_strand_vals = diag_sv
+            self.last_diag_mode = diagnostic_display
             if self.enable_memory_cache:
                 self.frame_cache[self.start_frame] = (
-                    pos.copy(), vel.copy(), faces.copy() if faces is not None else None, list(c_cnt), list(cf_cnt)
+                    pos.copy(), vel.copy(),
+                    faces.copy() if faces is not None else None,
+                    tet_faces.copy() if tet_faces is not None else None,
+                    list(c_cnt), list(cf_cnt), list(t_cnt), list(tf_cnt),
+                    diag_v.copy() if diag_v is not None else None,
+                    diag_sp.copy() if diag_sp is not None else None,
+                    diag_sv.copy() if diag_sv is not None else None,
+                    diagnostic_display,
                 )
             return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, False
 
-        # Cache hit for scrubbing
+        # Cache hit for scrubbing (recompute diag_v live if paused on last_frame and mode changed)
         if self.enable_memory_cache and frame in self.frame_cache:
-            pos, vel, faces, c_cnt, cf_cnt = self.frame_cache[frame]
+            pos, vel, faces, tf, c_cnt, cf_cnt, tc, tfc, cached_diag, cached_sp, cached_sv, cached_mode = self.frame_cache[frame]
+            self.last_tet_faces = tf
+            self.last_tet_counts = list(tc)
+            self.last_tet_face_counts = list(tfc)
+            if diagnostic_display in ("Strain / Stretch", "Contact Force", "Bending / Creases", "Constraint Tension"):
+                if cached_mode == diagnostic_display and cached_diag is not None:
+                    self.last_diag_values = cached_diag
+                    self.last_diag_strand_pts = cached_sp
+                    self.last_diag_strand_vals = cached_sv
+                elif frame == self.last_frame:
+                    dv, dsp, dsv = self._compute_vertex_diagnostics(diagnostic_display)
+                    self.last_diag_values = dv
+                    self.last_diag_strand_pts = dsp
+                    self.last_diag_strand_vals = dsv
+                else:
+                    self.last_diag_values = cached_diag
+                    self.last_diag_strand_pts = cached_sp
+                    self.last_diag_strand_vals = cached_sv
+            else:
+                self.last_diag_values = None
+                self.last_diag_strand_pts = None
+                self.last_diag_strand_vals = None
+            self.last_diag_mode = diagnostic_display
             return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, True
 
         # Backward scrub without cache -> reset & step from start_frame
         if frame < self.last_frame:
             self.reset()
+
+        self.last_diagnostics.clear()
 
         # Wake any deferred sources whose start_frame falls in (last_frame, frame] in-place (ZERO CUDA Graph rebuild!)
         if self.has_deferred_sources:
@@ -1088,14 +1322,29 @@ class SimulationSession:
             self._step_domain(self.tet_domain, frame, substeps, body_next_m, c_t, p_t, a_t, d_t, extra_arrays)
 
         self.last_frame = frame
-        pos, vel, faces = self._pack_current_maya_outputs()
-        c_cnt, cf_cnt = _get_counts()
+        pos, vel, faces, tet_faces = self._pack_current_maya_outputs()
+        c_cnt, cf_cnt, t_cnt, tf_cnt = _get_counts()
+        self.last_tet_faces = tet_faces
+        self.last_tet_counts = t_cnt
+        self.last_tet_face_counts = tf_cnt
+        diag_v, diag_sp, diag_sv = self._compute_vertex_diagnostics(diagnostic_display)
+        self.last_diag_values = diag_v
+        self.last_diag_strand_pts = diag_sp
+        self.last_diag_strand_vals = diag_sv
+        self.last_diag_mode = diagnostic_display
         if self.enable_memory_cache:
             if len(self.frame_cache) >= self.max_cache_frames:
                 oldest = min(self.frame_cache.keys())
                 del self.frame_cache[oldest]
             self.frame_cache[frame] = (
-                pos.copy(), vel.copy(), faces.copy() if faces is not None else None, list(c_cnt), list(cf_cnt)
+                pos.copy(), vel.copy(),
+                faces.copy() if faces is not None else None,
+                tet_faces.copy() if tet_faces is not None else None,
+                list(c_cnt), list(cf_cnt), list(t_cnt), list(tf_cnt),
+                diag_v.copy() if diag_v is not None else None,
+                diag_sp.copy() if diag_sp is not None else None,
+                diag_sv.copy() if diag_sv is not None else None,
+                diagnostic_display,
             )
 
         return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, False
@@ -1149,11 +1398,19 @@ def build_session(
         dat=bool(settings.get("enable_dat", True)),
         query_radius=float(settings.get("query_radius", 0.02)),
         dat_gamma=float(settings.get("dat_gamma", 0.85)),
+        rest_exclusion_radius=float(settings.get("rest_exclusion_radius", 0.0)),
         reuse_contacts=True,
         initialization=str(settings.get("initialization", "adaptive")),
     )
 
+    override_sc_fric = bool(settings.get("override_self_collision_friction", False))
+    sc_fric_val = float(settings.get("self_collision_friction", 0.2)) if override_sc_fric else None
+    if sc_fric_val is not None:
+        for cs in meta.get("cloth_sources", []):
+            cs.setdefault("material", {})["cloth_friction"] = sc_fric_val
+
     collider_sign_mode = str(settings.get("collider_sign_mode", "auto"))
+    compute_energy = bool(settings.get("compute_energy", False))
 
     body_verts_np = arrays.get("collider_positions", np.empty((0, 3), dtype=np.float32)) * scene_scale
     body_faces_np = arrays.get("collider_faces", np.empty((0, 3), dtype=np.int32)).astype(np.int64)
@@ -1180,6 +1437,7 @@ def build_session(
         has_deferred_sources=has_deferred,
         cloth_start_frames=cloth_sfs,
         tet_start_frames=tet_sfs,
+        compute_energy=compute_energy,
     )
 
     if cloth_sources and tet_sources:
@@ -1210,6 +1468,50 @@ def build_session(
             session._apply_sleeping_park(dom, start_frame)
 
     return session
+
+
+def _build_tet_surface_extractor(
+    tet_sources_meta: list[dict[str, Any]],
+    tet_counts: list[int],
+    tet_offsets: list[int],
+    tet_model: Model,
+    device: torch.device,
+    cloth_vertex_count: int = 0,
+) -> tuple[torch.Tensor | None, np.ndarray | None, list[int], list[int]]:
+    """Precompute GPU gather indices & compacted exterior faces for tet sources with surface_only_output=True."""
+    any_surf = any(bool(s.get("surface_only_output", False)) for s in tet_sources_meta)
+    if not any_surf or not tet_counts:
+        return None, None, list(tet_counts), []
+
+    bnd_faces_np = tet_model.faces.detach().cpu().numpy().astype(np.int64)
+    gather_chunks: list[np.ndarray] = []
+    if cloth_vertex_count > 0:
+        gather_chunks.append(np.arange(cloth_vertex_count, dtype=np.int64))
+
+    out_faces_chunks: list[np.ndarray] = []
+    out_counts: list[int] = []
+    out_face_counts: list[int] = []
+
+    for i, src in enumerate(tet_sources_meta):
+        v0 = tet_offsets[i]
+        v1 = v0 + tet_counts[i]
+        if bool(src.get("surface_only_output", False)) and len(bnd_faces_np) > 0:
+            mask = (bnd_faces_np[:, 0] >= v0) & (bnd_faces_np[:, 0] < v1)
+            f_i = bnd_faces_np[mask]
+            if len(f_i) > 0:
+                uniq_v, inv = np.unique(f_i, return_inverse=True)
+                gather_chunks.append(uniq_v + cloth_vertex_count)
+                out_faces_chunks.append(inv.reshape(-1, 3).astype(np.int32))
+                out_counts.append(len(uniq_v))
+                out_face_counts.append(len(f_i))
+                continue
+        gather_chunks.append(np.arange(v0, v1, dtype=np.int64) + cloth_vertex_count)
+        out_counts.append(tet_counts[i])
+        out_face_counts.append(0)
+
+    gather_idx = torch.as_tensor(np.concatenate(gather_chunks, axis=0), dtype=torch.long, device=device)
+    surf_faces = np.concatenate(out_faces_chunks, axis=0) if out_faces_chunks else None
+    return gather_idx, surf_faces, out_counts, out_face_counts
 
 
 def _apply_per_cloth_materials(
@@ -1432,6 +1734,12 @@ def _apply_presplit_to_cloth_sources(
             clamped = np.clip(arr, 0, max(n_total_orig - 1, 0))
             sp["indices"] = orig_to_new[clamped]
     for gs in glue_specs:
+        if gs.get("auto_all"):
+            gs["all_positions"] = np.concatenate(new_pos_list, axis=0) if new_pos_list else np.empty((0, 3), dtype=np.float32)
+            gs["counts"] = list(new_counts)
+            gs["offsets"] = list(new_offsets)
+            gs["elem_list"] = list(new_face_list)
+            continue
         sa = gs.get("source_index_a")
         sb = gs.get("source_index_b")
         if sa is not None and 0 <= sa < len(new_pos_list):
@@ -1664,7 +1972,7 @@ def _build_hybrid_domain(
 
     # 4. Collect constraints for both domains, applying Pre-Split Seams to cloth before offsetting tet indices
     c_pins, c_att, c_st, c_gl = _collect_domain_constraints(
-        "cloth", constraints_meta, arrays, c_pos_list, c_offsets, scene_scale,
+        "cloth", constraints_meta, arrays, c_pos_list, c_offsets, scene_scale, elem_list=c_face_list,
     )
     (
         c_rest_list, c_pos_list, c_vel_list, c_face_list,
@@ -1683,7 +1991,7 @@ def _build_hybrid_domain(
 
     t_offsets_global = [o + n_cloth for o in t_offsets]
     t_pins, t_att, t_st, t_gl = _collect_domain_constraints(
-        "tet", constraints_meta, arrays, t_pos_list, t_offsets_global, scene_scale,
+        "tet", constraints_meta, arrays, t_pos_list, t_offsets_global, scene_scale, elem_list=t_tet_list,
     )
 
     all_pos_np = np.concatenate([c_pos_np, t_pos_np], axis=0)
@@ -1811,6 +2119,10 @@ def _build_hybrid_domain(
         v0 = n_cloth + t_offsets[i]
         source_start_frames.append((v0, v0 + tet_counts[i], sf))
 
+    tet_surf_gather, tet_surf_faces, tet_out_counts, tet_surf_face_counts = _build_tet_surface_extractor(
+        tet_sources_meta, tet_counts, t_offsets, tet_model, device, cloth_vertex_count=n_cloth,
+    )
+
     pos_t = torch.as_tensor(all_pos_np, dtype=torch.float32, device=device)
     vel_t = torch.as_tensor(all_vel_np, dtype=torch.float32, device=device)
     rest_t = torch.as_tensor(all_rest_np, dtype=torch.float32, device=device)
@@ -1832,6 +2144,10 @@ def _build_hybrid_domain(
         ),
         cloth_counts=cloth_counts,
         tet_counts=tet_counts,
+        tet_surface_gather_idx=tet_surf_gather,
+        tet_surface_faces_np=tet_surf_faces,
+        tet_out_counts=tet_out_counts,
+        tet_surface_face_counts=tet_surf_face_counts,
         enable_tearing=tb["enable_tearing"],
         tear_mode=tb["tear_mode"],
         tear_threshold=tb["tear_threshold"],
@@ -1912,7 +2228,7 @@ def _build_cloth_domain(
 
     # Gather constraints targeting cloth domain (use start-frame pos_np for body attachments & glue proximity)
     pin_lists, attach_specs, stitch_specs, glue_specs = _collect_domain_constraints(
-        "cloth", constraints_meta, arrays, pos_list, offsets, scene_scale,
+        "cloth", constraints_meta, arrays, pos_list, offsets, scene_scale, elem_list=face_list,
     )
     (
         rest_list, pos_list, vel_list, face_list,
@@ -2113,7 +2429,7 @@ def _build_tet_domain(
     )
 
     pin_lists, attach_specs, stitch_specs, glue_specs = _collect_domain_constraints(
-        "tet", constraints_meta, arrays, pos_list, offsets, scene_scale,
+        "tet", constraints_meta, arrays, pos_list, offsets, scene_scale, elem_list=tet_list,
     )
     compiled = compile_constraints(
         len(pos_np), pos_np, body_verts_np, body_faces_np,
@@ -2155,6 +2471,10 @@ def _build_tet_domain(
             dt=float(solver.model.config.dt),
         )
 
+    tet_surf_gather, tet_surf_faces, tet_out_counts, tet_surf_face_counts = _build_tet_surface_extractor(
+        sources_meta, vertex_counts, offsets, model, device, cloth_vertex_count=0,
+    )
+
     source_start_frames: list[tuple[int, int, int]] = []
     for i, src in enumerate(sources_meta):
         sf = int(src.get("start_frame", -10**9))
@@ -2177,10 +2497,14 @@ def _build_tet_domain(
         ),
         source_start_frames=source_start_frames,
         base_pinned_mask=compiled.pinned_mask.clone(),
+        tet_surface_gather_idx=tet_surf_gather,
+        tet_surface_faces_np=tet_surf_faces,
+        tet_out_counts=tet_out_counts,
+        tet_surface_face_counts=tet_surf_face_counts,
     )
 
 
-def _collect_domain_constraints(domain, constraints_meta, arrays, rest_list, offsets, scene_scale):
+def _collect_domain_constraints(domain, constraints_meta, arrays, rest_list, offsets, scene_scale, elem_list=None):
     pin_lists: list[np.ndarray] = []
     attach_specs: list[dict] = []
     stitch_specs: list[dict] = []
@@ -2255,21 +2579,77 @@ def _collect_domain_constraints(domain, constraints_meta, arrays, rest_list, off
                         spec["target_faces"] = t_faces.astype(np.int64)
                 attach_specs.append(spec)
         elif ctype == "stitch":
-            idx = arrays.get(f"constraint_{ci}_indices")
-            rat = arrays.get(f"constraint_{ci}_ratios")
-            if idx is not None and len(idx) > 0:
-                stitch_specs.append({
-                    "indices": idx.astype(np.int64) + base_off,
-                    "ratios": rat,
-                    "stiffness": float(c.get("stiffness", 1000.0)),
-                    "break_distance": float(c.get("break_distance", 0.0)) * scene_scale,
-                    "weight_key": w_key if w_arr is not None else "",
-                    "weights": w_arr,
-                })
+            smode = str(c.get("binding_mode", "Manual Indices"))
+            if smode == "Auto Proximity":
+                sel_idx = arrays.get(f"constraint_{ci}_indices")
+                if sel_idx is not None and len(sel_idx) > 0:
+                    chosen = sorted({int(x) for x in sel_idx.ravel() if 0 <= int(x) < len(rest_list)})
+                else:
+                    chosen = []
+                if rest_list:
+                    if chosen:
+                        sel_pos = [rest_list[k] for k in chosen]
+                        sel_off = [offsets[k] for k in chosen]
+                        sel_el = [elem_list[k] for k in chosen] if (elem_list and len(elem_list) == len(rest_list)) else None
+                    else:
+                        sel_pos = list(rest_list)
+                        sel_off = list(offsets)
+                        sel_el = list(elem_list) if elem_list else None
+                    glue_specs.append({
+                        "auto_all": True,
+                        "pos_list": sel_pos,
+                        "offsets": sel_off,
+                        "elem_list": sel_el,
+                        "max_distance": float(c.get("max_distance", 1.0)) * scene_scale,
+                        "stiffness": float(c.get("stiffness", 1000.0)),
+                        "break_distance": float(c.get("break_distance", 0.0)) * scene_scale,
+                        "weight_key": w_key if w_arr is not None else "",
+                        "weights": w_arr,
+                    })
+            else:
+                idx = arrays.get(f"constraint_{ci}_indices")
+                rat = arrays.get(f"constraint_{ci}_ratios")
+                if idx is not None and len(idx) > 0:
+                    stitch_specs.append({
+                        "indices": idx.astype(np.int64) + base_off,
+                        "ratios": rat,
+                        "stiffness": float(c.get("stiffness", 1000.0)),
+                        "break_distance": float(c.get("break_distance", 0.0)) * scene_scale,
+                        "weight_key": w_key if w_arr is not None else "",
+                        "weights": w_arr,
+                    })
         elif ctype == "glue":
+            gmode = str(c.get("binding_mode", "Source Pair (A <-> B)"))
             sa = int(c.get("source_index_a", 0))
             sb = int(c.get("source_index_b", min(1, len(rest_list) - 1)))
-            if 0 <= sa < len(rest_list) and 0 <= sb < len(rest_list):
+            # Optional explicit list of source indices matched from nedo_glue_constraint.geometry fan-in
+            sel_idx = arrays.get(f"constraint_{ci}_indices")
+            if sel_idx is not None and len(sel_idx) > 0:
+                chosen = sorted({int(x) for x in sel_idx.ravel() if 0 <= int(x) < len(rest_list)})
+            else:
+                chosen = []
+            if chosen or gmode == "All Sources (Auto)" or sa < 0 or sb < 0:
+                if rest_list:
+                    if chosen:
+                        sel_pos = [rest_list[k] for k in chosen]
+                        sel_off = [offsets[k] for k in chosen]
+                        sel_el = [elem_list[k] for k in chosen] if (elem_list and len(elem_list) == len(rest_list)) else None
+                    else:
+                        sel_pos = list(rest_list)
+                        sel_off = list(offsets)
+                        sel_el = list(elem_list) if elem_list else None
+                    glue_specs.append({
+                        "auto_all": True,
+                        "pos_list": sel_pos,
+                        "offsets": sel_off,
+                        "elem_list": sel_el,
+                        "max_distance": float(c.get("max_distance", 1.0)) * scene_scale,
+                        "stiffness": float(c.get("stiffness", 5000.0)),
+                        "break_distance": float(c.get("break_distance", 0.0)) * scene_scale,
+                        "weight_key": w_key if w_arr is not None else "",
+                        "weights": w_arr,
+                    })
+            elif 0 <= sa < len(rest_list) and 0 <= sb < len(rest_list):
                 glue_specs.append({
                     "source_index_a": sa,
                     "source_index_b": sb,

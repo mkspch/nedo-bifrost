@@ -26,7 +26,7 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"port\": \"tet_indices\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"volume_preservation\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stiffness_weights\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    }\n                ],\n                \"unique_id\": 4\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"port\": \"tet_indices\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"volume_preservation\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stiffness_weights\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    },\n                    {\n                        \"port\": \"surface_only_output\"\n                    }\n                ],\n                \"unique_id\": 4\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
@@ -162,6 +162,12 @@
                     "portDefault": []
                 },
                 {
+                    "portName": "surface_only_output",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
+                },
+                {
                     "portName": "tet_source",
                     "portDirection": "output",
                     "portType": "array<Object>"
@@ -218,6 +224,10 @@
                 },
                 {
                     "nodeName": "sp_12",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_13",
                     "nodeType": "Core::Object::set_property"
                 },
                 {
@@ -327,6 +337,14 @@
                 },
                 {
                     "source": "sp_12.out_object",
+                    "target": "sp_13.object"
+                },
+                {
+                    "source": ".surface_only_output",
+                    "target": "sp_13.value"
+                },
+                {
+                    "source": "sp_13.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -404,6 +422,11 @@
                     "valueName": "sp_12.key",
                     "valueType": "string",
                     "value": "rest_positions"
+                },
+                {
+                    "valueName": "sp_13.key",
+                    "valueType": "string",
+                    "value": "surface_only_output"
                 }
             ]
         }

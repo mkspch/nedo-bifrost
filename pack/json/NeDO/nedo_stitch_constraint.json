@@ -26,15 +26,57 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"vertex_indices\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"break_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"weights\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"target_domain\"\n                    },\n                    {\n                        \"port\": \"source_index\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"edge_ratios\"\n                    }\n                ],\n                \"unique_id\": 4\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"stitch_mode\"\n                    },\n                    {\n                        \"port\": \"stitch_radius\"\n                    },\n                    {\n                        \"port\": \"vertex_indices\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"break_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"weights\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"target_domain\"\n                    },\n                    {\n                        \"port\": \"source_index\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"edge_ratios\"\n                    }\n                ],\n                \"unique_id\": 4\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
+                {
+                    "portName": "geometry",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "isDefaultFanIn": "true"
+                },
                 {
                     "portName": "enable",
                     "portDirection": "input",
                     "portType": "bool",
                     "portDefault": "true"
+                },
+                {
+                    "portName": "stitch_mode",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "Manual Indices",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={Manual Indices;Auto Proximity}"
+                        }
+                    ]
+                },
+                {
+                    "portName": "stitch_radius",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "20.0"
+                        }
+                    ]
                 },
                 {
                     "portName": "vertex_indices",
@@ -158,6 +200,18 @@
                     "nodeType": "Core::Object::set_property"
                 },
                 {
+                    "nodeName": "sp_9",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_10",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_11",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
                     "nodeName": "pack_arr",
                     "nodeType": "Core::Array::build_array",
                     "multiInPortNames": [
@@ -171,7 +225,7 @@
                     "target": "sp_1.object"
                 },
                 {
-                    "source": ".enable",
+                    "source": ".geometry",
                     "target": "sp_1.value"
                 },
                 {
@@ -179,7 +233,7 @@
                     "target": "sp_2.object"
                 },
                 {
-                    "source": ".vertex_indices",
+                    "source": ".enable",
                     "target": "sp_2.value"
                 },
                 {
@@ -187,7 +241,7 @@
                     "target": "sp_3.object"
                 },
                 {
-                    "source": ".stiffness",
+                    "source": ".stitch_mode",
                     "target": "sp_3.value"
                 },
                 {
@@ -195,7 +249,7 @@
                     "target": "sp_4.object"
                 },
                 {
-                    "source": ".break_distance",
+                    "source": ".stitch_radius",
                     "target": "sp_4.value"
                 },
                 {
@@ -203,7 +257,7 @@
                     "target": "sp_5.object"
                 },
                 {
-                    "source": ".edge_ratios",
+                    "source": ".vertex_indices",
                     "target": "sp_5.value"
                 },
                 {
@@ -211,7 +265,7 @@
                     "target": "sp_6.object"
                 },
                 {
-                    "source": ".weights",
+                    "source": ".stiffness",
                     "target": "sp_6.value"
                 },
                 {
@@ -219,7 +273,7 @@
                     "target": "sp_7.object"
                 },
                 {
-                    "source": ".target_domain",
+                    "source": ".break_distance",
                     "target": "sp_7.value"
                 },
                 {
@@ -227,11 +281,35 @@
                     "target": "sp_8.object"
                 },
                 {
-                    "source": ".source_index",
+                    "source": ".edge_ratios",
                     "target": "sp_8.value"
                 },
                 {
                     "source": "sp_8.out_object",
+                    "target": "sp_9.object"
+                },
+                {
+                    "source": ".weights",
+                    "target": "sp_9.value"
+                },
+                {
+                    "source": "sp_9.out_object",
+                    "target": "sp_10.object"
+                },
+                {
+                    "source": ".target_domain",
+                    "target": "sp_10.value"
+                },
+                {
+                    "source": "sp_10.out_object",
+                    "target": "sp_11.object"
+                },
+                {
+                    "source": ".source_index",
+                    "target": "sp_11.value"
+                },
+                {
+                    "source": "sp_11.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -253,40 +331,55 @@
                 {
                     "valueName": "sp_1.key",
                     "valueType": "string",
-                    "value": "enable"
+                    "value": "geometry"
                 },
                 {
                     "valueName": "sp_2.key",
                     "valueType": "string",
-                    "value": "vertex_indices"
+                    "value": "enable"
                 },
                 {
                     "valueName": "sp_3.key",
                     "valueType": "string",
-                    "value": "stiffness"
+                    "value": "stitch_mode"
                 },
                 {
                     "valueName": "sp_4.key",
                     "valueType": "string",
-                    "value": "break_distance"
+                    "value": "stitch_radius"
                 },
                 {
                     "valueName": "sp_5.key",
                     "valueType": "string",
-                    "value": "edge_ratios"
+                    "value": "vertex_indices"
                 },
                 {
                     "valueName": "sp_6.key",
                     "valueType": "string",
-                    "value": "weights"
+                    "value": "stiffness"
                 },
                 {
                     "valueName": "sp_7.key",
                     "valueType": "string",
-                    "value": "target_domain"
+                    "value": "break_distance"
                 },
                 {
                     "valueName": "sp_8.key",
+                    "valueType": "string",
+                    "value": "edge_ratios"
+                },
+                {
+                    "valueName": "sp_9.key",
+                    "valueType": "string",
+                    "value": "weights"
+                },
+                {
+                    "valueName": "sp_10.key",
+                    "valueType": "string",
+                    "value": "target_domain"
+                },
+                {
+                    "valueName": "sp_11.key",
                     "valueType": "string",
                     "value": "source_index"
                 }

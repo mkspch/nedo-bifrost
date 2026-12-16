@@ -29,6 +29,13 @@ struct StepResponse {
     std::vector<int32_t> faces;     // flat i0,i1,i2 ... (only populated when dynamic tearing is active)
     std::vector<size_t> cloth_counts;
     std::vector<size_t> cloth_face_counts;
+    bool has_tet_surface = false;
+    std::vector<int32_t> tet_faces; // flat i0,i1,i2 ... (only populated when surface_only_output is active)
+    std::vector<size_t> tet_counts;
+    std::vector<size_t> tet_face_counts;
+    std::vector<float> diag_values;      // optional per-vertex diagnostic scalar
+    std::vector<float> diag_strand_pts;  // optional live bond strand endpoints (2*B*3 floats)
+    std::vector<float> diag_strand_vals; // optional live bond tension per strand (B floats)
     float step_time_ms = 0.0f;
     bool cached_hit = false;
 };

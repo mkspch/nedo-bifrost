@@ -26,15 +26,39 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"glue_radius\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"break_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"weights\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"source_index_a\"\n                    },\n                    {\n                        \"port\": \"source_index_b\"\n                    },\n                    {\n                        \"port\": \"target_domain\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"glue_mode\"\n                    },\n                    {\n                        \"port\": \"glue_radius\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"break_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"weights\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"target_domain\"\n                    },\n                    {\n                        \"port\": \"source_index_a\"\n                    },\n                    {\n                        \"port\": \"source_index_b\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
+                {
+                    "portName": "geometry",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "isDefaultFanIn": "true"
+                },
                 {
                     "portName": "enable",
                     "portDirection": "input",
                     "portType": "bool",
                     "portDefault": "true"
+                },
+                {
+                    "portName": "glue_mode",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "All Sources (Auto)",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={All Sources (Auto);Source Pair (A <-> B)}"
+                        }
+                    ]
                 },
                 {
                     "portName": "glue_radius",
@@ -170,6 +194,14 @@
                     "nodeType": "Core::Object::set_property"
                 },
                 {
+                    "nodeName": "sp_9",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_10",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
                     "nodeName": "pack_arr",
                     "nodeType": "Core::Array::build_array",
                     "multiInPortNames": [
@@ -183,7 +215,7 @@
                     "target": "sp_1.object"
                 },
                 {
-                    "source": ".enable",
+                    "source": ".geometry",
                     "target": "sp_1.value"
                 },
                 {
@@ -191,7 +223,7 @@
                     "target": "sp_2.object"
                 },
                 {
-                    "source": ".glue_radius",
+                    "source": ".enable",
                     "target": "sp_2.value"
                 },
                 {
@@ -199,7 +231,7 @@
                     "target": "sp_3.object"
                 },
                 {
-                    "source": ".stiffness",
+                    "source": ".glue_mode",
                     "target": "sp_3.value"
                 },
                 {
@@ -207,7 +239,7 @@
                     "target": "sp_4.object"
                 },
                 {
-                    "source": ".break_distance",
+                    "source": ".glue_radius",
                     "target": "sp_4.value"
                 },
                 {
@@ -215,7 +247,7 @@
                     "target": "sp_5.object"
                 },
                 {
-                    "source": ".source_index_a",
+                    "source": ".stiffness",
                     "target": "sp_5.value"
                 },
                 {
@@ -223,7 +255,7 @@
                     "target": "sp_6.object"
                 },
                 {
-                    "source": ".source_index_b",
+                    "source": ".break_distance",
                     "target": "sp_6.value"
                 },
                 {
@@ -231,7 +263,7 @@
                     "target": "sp_7.object"
                 },
                 {
-                    "source": ".weights",
+                    "source": ".source_index_a",
                     "target": "sp_7.value"
                 },
                 {
@@ -239,11 +271,27 @@
                     "target": "sp_8.object"
                 },
                 {
-                    "source": ".target_domain",
+                    "source": ".source_index_b",
                     "target": "sp_8.value"
                 },
                 {
                     "source": "sp_8.out_object",
+                    "target": "sp_9.object"
+                },
+                {
+                    "source": ".weights",
+                    "target": "sp_9.value"
+                },
+                {
+                    "source": "sp_9.out_object",
+                    "target": "sp_10.object"
+                },
+                {
+                    "source": ".target_domain",
+                    "target": "sp_10.value"
+                },
+                {
+                    "source": "sp_10.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -265,40 +313,50 @@
                 {
                     "valueName": "sp_1.key",
                     "valueType": "string",
-                    "value": "enable"
+                    "value": "geometry"
                 },
                 {
                     "valueName": "sp_2.key",
                     "valueType": "string",
-                    "value": "glue_radius"
+                    "value": "enable"
                 },
                 {
                     "valueName": "sp_3.key",
                     "valueType": "string",
-                    "value": "stiffness"
+                    "value": "glue_mode"
                 },
                 {
                     "valueName": "sp_4.key",
                     "valueType": "string",
-                    "value": "break_distance"
+                    "value": "glue_radius"
                 },
                 {
                     "valueName": "sp_5.key",
                     "valueType": "string",
-                    "value": "source_index_a"
+                    "value": "stiffness"
                 },
                 {
                     "valueName": "sp_6.key",
                     "valueType": "string",
-                    "value": "source_index_b"
+                    "value": "break_distance"
                 },
                 {
                     "valueName": "sp_7.key",
                     "valueType": "string",
-                    "value": "weights"
+                    "value": "source_index_a"
                 },
                 {
                     "valueName": "sp_8.key",
+                    "valueType": "string",
+                    "value": "source_index_b"
+                },
+                {
+                    "valueName": "sp_9.key",
+                    "valueType": "string",
+                    "value": "weights"
+                },
+                {
+                    "valueName": "sp_10.key",
                     "valueType": "string",
                     "value": "target_domain"
                 }

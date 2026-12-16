@@ -484,6 +484,78 @@
                     "forEachCompound": {
                         "ports": []
                     }
+                },
+                {
+                    "name": "shade_diag_meshes",
+                    "ports": [
+                        {
+                            "portName": "geo",
+                            "portDirection": "input",
+                            "portIterationTarget": "true"
+                        },
+                        {
+                            "portName": "out_geo",
+                            "portDirection": "output",
+                            "portIterationTarget": "true"
+                        }
+                    ],
+                    "compoundNodes": [
+                        {
+                            "nodeName": "upd_normals",
+                            "nodeType": "Geometry::Mesh::update_mesh_normals"
+                        },
+                        {
+                            "nodeName": "color_prop_name",
+                            "valueType": "string"
+                        },
+                        {
+                            "nodeName": "assign_mat",
+                            "nodeType": "Diagnostic::Display::assign_diagnostic_material"
+                        }
+                    ],
+                    "connections": [
+                        {
+                            "source": ".geo",
+                            "target": "upd_normals.mesh"
+                        },
+                        {
+                            "source": "upd_normals.out_mesh",
+                            "target": "assign_mat.geometry"
+                        },
+                        {
+                            "source": "color_prop_name.output",
+                            "target": "assign_mat.color"
+                        },
+                        {
+                            "source": "assign_mat.geometry_with_material",
+                            "target": ".out_geo"
+                        }
+                    ],
+                    "values": [
+                        {
+                            "valueName": "color_prop_name.value",
+                            "valueType": "string",
+                            "value": "nedo_diag_color"
+                        },
+                        {
+                            "valueName": "assign_mat.base",
+                            "valueType": "float",
+                            "value": "0.85f"
+                        },
+                        {
+                            "valueName": "assign_mat.emission",
+                            "valueType": "float",
+                            "value": "0.35f"
+                        },
+                        {
+                            "valueName": "assign_mat.specular",
+                            "valueType": "float",
+                            "value": "0.0f"
+                        }
+                    ],
+                    "forEachCompound": {
+                        "ports": []
+                    }
                 }
             ],
             "compoundNodes": [
@@ -514,6 +586,22 @@
                 {
                     "nodeName": "nedo_step",
                     "nodeType": "Simulation::NeDO::Internal::nedo_solve_step"
+                },
+                {
+                    "nodeName": "get_diag_mode",
+                    "nodeType": "Core::Object::get_property"
+                },
+                {
+                    "nodeName": "is_diag_on",
+                    "nodeType": "Core::Logic::not_equal"
+                },
+                {
+                    "nodeName": "shade_diag",
+                    "nodeType": "shade_diag_meshes"
+                },
+                {
+                    "nodeName": "choose_diag",
+                    "nodeType": "Core::Logic::if"
                 }
             ],
             "connections": [
@@ -590,7 +678,31 @@
                     "target": ".tet_mesh"
                 },
                 {
+                    "source": ".settings",
+                    "target": "get_diag_mode.object"
+                },
+                {
+                    "source": "get_diag_mode.value",
+                    "target": "is_diag_on.first"
+                },
+                {
                     "source": "nedo_step.diagnostic_geo",
+                    "target": "shade_diag.geo"
+                },
+                {
+                    "source": "is_diag_on.output",
+                    "target": "choose_diag.condition"
+                },
+                {
+                    "source": "shade_diag.out_geo",
+                    "target": "choose_diag.true_case"
+                },
+                {
+                    "source": "nedo_step.diagnostic_geo",
+                    "target": "choose_diag.false_case"
+                },
+                {
+                    "source": "choose_diag.output",
                     "target": ".diagnostic_geo"
                 }
             ],
@@ -604,6 +716,21 @@
                     "valueName": "has_inf.second",
                     "valueType": "long",
                     "value": "0L"
+                },
+                {
+                    "valueName": "get_diag_mode.key",
+                    "valueType": "string",
+                    "value": "diagnostic_display"
+                },
+                {
+                    "valueName": "get_diag_mode.default_and_type",
+                    "valueType": "string",
+                    "value": "Off"
+                },
+                {
+                    "valueName": "is_diag_on.second",
+                    "valueType": "string",
+                    "value": "Off"
                 }
             ]
         }

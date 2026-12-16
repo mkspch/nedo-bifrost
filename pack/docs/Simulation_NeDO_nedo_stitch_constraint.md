@@ -2,15 +2,32 @@
 
 Stitches pairs of vertices (or vertex-to-edge pairs) together across cloth panels to form seams, with optional breakable tearing (`break_distance`) and animated procedural unzipping (`Weight Maps -> weights`, `1.0` = stitched, `0.0` = open) running inside CUDA Graph.
 
+Enable `diagnostic_display = Constraint Tension` on `nedo_solver_settings` to visualize live stitch seams as colored strands in the viewport as they stretch and break.
+
 ## Inputs
+
+### `geometry`
+
+Optional fan-in port accepting the cloth or soft-body meshes to sew in `Auto Proximity` mode. Wiring meshes here visually shows which panels are stitched and limits proximity search to those sources. Leave empty in `Auto Proximity` mode to sew all sources/islands in the domain.
 
 ### `enable`
 
 Enables or disables this stitch constraint.
 
+### `stitch_mode`
+
+Controls how stitch pairs are defined:
+
+- **`Manual Indices`** *(default)*: Uses the explicit `vertex_indices` array (2-index vertex pairs or 3-index vertex-to-edge triplets).
+- **`Auto Proximity`**: Automatically finds and stitches nearby vertices across separate sources or disconnected cloth panels within `stitch_radius` on frame 1 using a single node.
+
+### `stitch_radius`
+
+Maximum search distance in **scene units (cm in Maya)** for `Auto Proximity` mode (default `1.0` cm). Ignored in `Manual Indices` mode.
+
 ### `vertex_indices`
 
-Flat array of vertex indices defining the stitches:
+Flat array of vertex indices defining the stitches in `Manual Indices` mode:
 - **2-index pairs** (`[a0, b0, a1, b1, ...]`): vertex-to-vertex stitches (e.g. via Bifrost `interleave_array` of two seam edge lists).
 - **3-index triplets** (`[v0, e0a, e0b, ...]`): vertex-to-edge stitches weighted by `edge_ratios`.
 
@@ -32,11 +49,11 @@ Optional animated per-stitch weight array (`array<float>`, one per stitch pair/t
 
 ### `target_domain`
 
-Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**.
+Which simulation domain this constraint applies to: **`cloth`** (default) or **`tet`**. Automatically detected when `geometry` is wired.
 
 ### `source_index`
 
-0-based index of the source mesh within the chosen domain. Leave at `0` for single-source scenes.
+0-based index of the source mesh within the chosen domain (used in `Manual Indices` mode). Leave at `0` for single-source scenes.
 
 ## Outputs
 

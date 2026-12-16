@@ -44,4 +44,6 @@ An array of simulated volumetric meshes corresponding to all active tetrahedral 
 
 ### `diagnostic_geo`
 
-Optional diagnostic geometry emitted by the solver for debugging.
+Diagnostic output array emitted by the solver:
+- **Visual Surface Heatmap (`nedo_solver_settings -> Diagnostics -> diagnostic_display != Off`):** Outputs the simulated cloth/tet meshes shaded with a smooth **Blue -> Cyan -> Green -> Yellow -> Red** heatmap (`Strain / Stretch`, `Contact Force`, `Bending / Creases`, `Constraint Tension`, or `Velocity / Speed`). Connect directly to `output` or a Bifrost **`terminal`** node's **`diagnostic`** (`D`) port to inspect live in Viewport 2.0. The corresponding per-vertex float property (`nedo_strain`, `nedo_contact_force`, `nedo_bending`, `nedo_constraint_tension`, or `nedo_speed`) is also written onto `cloth_mesh` / `tet_mesh` for use with Bifrost's **`point_scope`**.
+- **Scalar Timing & Energy Metrics (`nedo_metrics` sub-object + top-level properties on `diagnostic_geo[0]`):** View directly inside Bifrost's **Data Browser** under `diagnostic_geo -> #0 -> nedo_metrics` (`step_ms`, `fps`, `cached_hit`, plus `energy_total`, `energy_elastic`, `energy_bending`, `energy_contact`, `energy_stitch` when `compute_energy` is enabled), or read with `get_from_array (0)` -> `get_property` (`nedo_step_ms`, `nedo_fps`, `nedo_energy_total`, etc.).

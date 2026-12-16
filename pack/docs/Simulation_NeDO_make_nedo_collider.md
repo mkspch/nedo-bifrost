@@ -34,10 +34,6 @@ Surface collision offset in **scene units (cm in Maya)** added on top of `nedo_s
 
 Surface friction coefficient for cloth/soft bodies sliding against this collider (`0.0` = ice/frictionless, `0.6` = default fabric-on-skin/floor, `1.0` = high grip).
 
-### `initial_velocity`
-
-Optional constant velocity vector (`cm/s`, default `(0, 0, 0)`) for conveyor-belt or moving-surface collision effects on static collider meshes.
-
 ## Outputs
 
 ### `collider`

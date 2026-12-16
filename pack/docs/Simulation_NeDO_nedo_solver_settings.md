@@ -54,6 +54,18 @@ Self-collision standoff thickness between cloth layers or soft bodies in **scene
 
 Penalty stiffness separating self-colliding cloth or soft-body layers (default `1000.0`).
 
+### `override_self_collision_friction`
+
+When enabled, overrides cloth-to-cloth / layer-to-layer self-collision friction independently from body/collider friction using `self_collision_friction`. Useful for letting multi-layer garments slide smoothly over each other while still gripping the character's skin.
+
+### `self_collision_friction`
+
+Friction coefficient applied specifically to self-collision contacts when `override_self_collision_friction` is enabled (`0.0` = slippery silk-on-silk, `0.2` = default, `1.0` = high grip).
+
+### `rest_exclusion_radius`
+
+Rest-pose distance threshold in **scene units (cm in Maya)** below which nearby vertices/primitives in the undeformed start pose are excluded from self-collision (`0.0` = disabled). Set to `0.2 - 0.5` cm on densely packed features (such as soft-body spikes or tightly stacked garment seams) to prevent false self-collision jitter on frame 1.
+
 ### `collider_sign_mode`
 
 Controls how the GPU collider determines whether a simulated vertex is inside or outside a collider mesh:
@@ -81,6 +93,27 @@ Scale factor converting Maya scene units to SI meters (default `0.01` for Maya's
 ### `weights_path`
 
 Optional path to a custom NeDO `.pt` neural optimizer checkpoint. Leave empty to use the bundled pretrained weights automatically.
+
+### `diagnostic_display`
+
+Selects a live per-vertex visual diagnostic heatmap rendered directly onto `simulate_nedo.diagnostic_geo` (**Blue -> Cyan -> Green -> Yellow -> Red**) and written as a per-point property onto `cloth_mesh` / `tet_mesh` (for `point_scope`):
+
+- **`Off`** *(default)* — Zero overhead; `diagnostic_geo` emits only the lightweight scalar timing/energy metadata object.
+- **`Strain / Stretch`** — Visualizes per-vertex max edge stretch/compression (`nedo_strain`, `0.0` = rest, `0.35` = 35% stretched). Ideal for tuning `tear_stretch` and spotting over-stretched panels.
+- **`Contact Force`** — Visualizes per-vertex body and self-collision contact penalty force (`nedo_contact_force`). Pinpoints exact collision and pinching hotspots.
+- **`Bending / Creases`** — Visualizes per-vertex fold/crease curvature across adjacent cloth triangles (`nedo_bending`, `0.0` = flat, `1.0` = 90° fold, `2.0` = 180° crease). Ideal for tuning `bend_stiffness`.
+- **`Constraint Tension`** — Visualizes per-vertex pull force from stitches, glue bonds, `Pre-Split Seams` welds, and attach constraints (`nedo_constraint_tension`). Ideal for tuning `break_distance` and attach stiffness.
+- **`Velocity / Speed`** — Visualizes per-vertex speed in scene units/sec (`nedo_speed`).
+
+Changing `diagnostic_display` or `diagnostic_range` never resets the simulation.
+
+### `diagnostic_range`
+
+Maximum value mapped to full **Red** on the visual diagnostic heatmap (`0.0` = auto-scale per frame with a sensible floor, or enter a fixed threshold such as `0.35` for 35% strain).
+
+### `compute_energy`
+
+When enabled, evaluates the solver's scalar potential energy terms at the end of each frame (`nedo_energy_total`, `nedo_energy_elastic`, `nedo_energy_bending`, `nedo_energy_contact`, `nedo_energy_stitch`), attaches them to `diagnostic_geo[0]`, and logs a 1-line summary to Maya's Output Window. Leave disabled during normal playback for maximum speed.
 
 ### `enable_cuda_graph`
 

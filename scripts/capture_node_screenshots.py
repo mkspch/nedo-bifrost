@@ -120,8 +120,11 @@ def _run_capture_impl() -> None:
     _pump(200)
 
     # Capture each node individually in a clean graph unless overview-only mode is set
+    only_env = [x.strip() for x in os.environ.get("NEDO_CAPTURE_ONLY", "").split(",") if x.strip()]
     if os.environ.get("NEDO_CAPTURE_OVERVIEW_ONLY", "0") != "1":
         for name, vnn_type in NODES:
+            if only_env and name not in only_env:
+                continue
             # Remove previous nodes cleanly
             for ex in (cmds.vnnCompound(bg_shape, "/", listNodes=True) or []):
                 try:
@@ -141,6 +144,22 @@ def _run_capture_impl() -> None:
                     mel.eval(f'vnnCompoundEditor -e -sn "/{created}" bifrostGraphEditorControl;')
                 except Exception:
                     pass
+            # Ensure the 'Parameters' tab (not 'Info') is active in the right-side dock
+            try:
+                for tw in top.findChildren(QtWidgets.QTabWidget):
+                    for idx in range(tw.count()):
+                        if "parameter" in (tw.tabText(idx) or "").lower():
+                            tw.setCurrentIndex(idx)
+                for tb in top.findChildren(QtWidgets.QTabBar):
+                    for idx in range(tb.count()):
+                        if "parameter" in (tb.tabText(idx) or "").lower():
+                            tb.setCurrentIndex(idx)
+                for dock in top.findChildren(QtWidgets.QDockWidget):
+                    if "parameter" in (dock.windowTitle() or "").lower():
+                        dock.show()
+                        dock.raise_()
+            except Exception:
+                pass
             _pump(400)
 
             # Frame All ('a' key) so the entire node is centered with comfortable padding
@@ -161,6 +180,8 @@ def _run_capture_impl() -> None:
             pm.save(str(out_path), "PNG")
             _log(f"[CAPTURE] Saved {out_path} ({pm.width()}x{pm.height()})")
 
+    if only_env:
+        return
     # Capture a crisp, zoomed-in grouped overview with all 10 nodes arranged in 3 stage groups (5x2 grid)
     for ex in (cmds.vnnCompound(bg_shape, "/", listNodes=True) or []):
         try:

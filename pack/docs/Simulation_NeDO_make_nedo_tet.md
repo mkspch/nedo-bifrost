@@ -64,6 +64,10 @@ Optional per-vertex weight map (`array<float>`) multiplying `stiffness` (average
 
 Optional array of 3D rest-state vertex positions (in scene units) for the undeformed reference tetrahedra. Leave empty to use the start-frame mesh pose.
 
+### `surface_only_output`
+
+When enabled, strips all interior tetrahedral vertices on output and returns **only the exterior boundary surface mesh** (while still simulating the full volumetric tetrahedral mesh on the GPU). Cuts Maya/Bifrost viewport geometry transfer, normal calculation, and disk cache size by **30-60%** with zero change to the physics.
+
 ## Outputs
 
 ### `tet_source`

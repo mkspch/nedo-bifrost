@@ -390,13 +390,17 @@ StepResponse IpcClient::step_frame(
     size_t pos_nbytes = parse_json_size_field(out.out_json, "pos_nbytes");
     size_t vel_nbytes = parse_json_size_field(out.out_json, "vel_nbytes");
     size_t faces_nbytes = parse_json_size_field(out.out_json, "faces_nbytes");
+    size_t tet_faces_nbytes = parse_json_size_field(out.out_json, "tet_faces_nbytes");
+    size_t diag_nbytes = parse_json_size_field(out.out_json, "diag_nbytes");
+    size_t sp_nbytes = parse_json_size_field(out.out_json, "strand_pts_nbytes");
+    size_t sv_nbytes = parse_json_size_field(out.out_json, "strand_vals_nbytes");
     if (pos_nbytes == 0 && vel_nbytes == 0) {
         pos_nbytes = resp.out_bin_size / 2;
         vel_nbytes = resp.out_bin_size / 2;
     }
     out.positions.resize(pos_nbytes / sizeof(float));
     out.velocities.resize(vel_nbytes / sizeof(float));
-    if (resp.out_bin_offset + pos_nbytes + vel_nbytes + faces_nbytes <= shm_size_) {
+    if (resp.out_bin_offset + pos_nbytes + vel_nbytes + faces_nbytes + tet_faces_nbytes + diag_nbytes + sp_nbytes + sv_nbytes <= shm_size_) {
         if (pos_nbytes > 0) {
             std::memcpy(out.positions.data(), base + resp.out_bin_offset, pos_nbytes);
         }
@@ -409,6 +413,25 @@ StepResponse IpcClient::step_frame(
             std::memcpy(out.faces.data(), base + resp.out_bin_offset + pos_nbytes + vel_nbytes, faces_nbytes);
             out.cloth_counts = parse_json_size_array(out.out_json, "cloth_counts");
             out.cloth_face_counts = parse_json_size_array(out.out_json, "cloth_face_counts");
+        }
+        if (tet_faces_nbytes > 0) {
+            out.has_tet_surface = true;
+            out.tet_faces.resize(tet_faces_nbytes / sizeof(int32_t));
+            std::memcpy(out.tet_faces.data(), base + resp.out_bin_offset + pos_nbytes + vel_nbytes + faces_nbytes, tet_faces_nbytes);
+            out.tet_counts = parse_json_size_array(out.out_json, "tet_counts");
+            out.tet_face_counts = parse_json_size_array(out.out_json, "tet_face_counts");
+        }
+        if (diag_nbytes > 0) {
+            out.diag_values.resize(diag_nbytes / sizeof(float));
+            std::memcpy(out.diag_values.data(), base + resp.out_bin_offset + pos_nbytes + vel_nbytes + faces_nbytes + tet_faces_nbytes, diag_nbytes);
+        }
+        if (sp_nbytes > 0) {
+            out.diag_strand_pts.resize(sp_nbytes / sizeof(float));
+            std::memcpy(out.diag_strand_pts.data(), base + resp.out_bin_offset + pos_nbytes + vel_nbytes + faces_nbytes + tet_faces_nbytes + diag_nbytes, sp_nbytes);
+        }
+        if (sv_nbytes > 0) {
+            out.diag_strand_vals.resize(sv_nbytes / sizeof(float));
+            std::memcpy(out.diag_strand_vals.data(), base + resp.out_bin_offset + pos_nbytes + vel_nbytes + faces_nbytes + tet_faces_nbytes + diag_nbytes + sp_nbytes, sv_nbytes);
         }
     }
     out.step_time_ms = resp.step_time_ms;

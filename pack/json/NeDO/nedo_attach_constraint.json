@@ -26,10 +26,16 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"binding_mode\"\n                    },\n                    {\n                        \"port\": \"vertex_indices\"\n                    },\n                    {\n                        \"port\": \"target_geometry\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"damping_ratio\"\n                    },\n                    {\n                        \"port\": \"max_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"weights\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"target_domain\"\n                    },\n                    {\n                        \"port\": \"source_index\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"binding_mode\"\n                    },\n                    {\n                        \"port\": \"component_tag\"\n                    },\n                    {\n                        \"port\": \"vertex_indices\"\n                    },\n                    {\n                        \"port\": \"target_geometry\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"damping_ratio\"\n                    },\n                    {\n                        \"port\": \"max_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"weights\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"target_domain\"\n                    },\n                    {\n                        \"port\": \"source_index\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
+                {
+                    "portName": "geometry",
+                    "portDirection": "input",
+                    "portType": "Object",
+                    "portDefault": {}
+                },
                 {
                     "portName": "enable",
                     "portDirection": "input",
@@ -53,6 +59,12 @@
                             "metaValue": "items={Closest Surface;Match Vertex (Goal)}"
                         }
                     ]
+                },
+                {
+                    "portName": "component_tag",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": ""
                 },
                 {
                     "portName": "vertex_indices",
@@ -202,6 +214,14 @@
                     "nodeType": "Core::Object::set_property"
                 },
                 {
+                    "nodeName": "sp_11",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_12",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
                     "nodeName": "pack_arr",
                     "nodeType": "Core::Array::build_array",
                     "multiInPortNames": [
@@ -215,7 +235,7 @@
                     "target": "sp_1.object"
                 },
                 {
-                    "source": ".enable",
+                    "source": ".geometry",
                     "target": "sp_1.value"
                 },
                 {
@@ -223,7 +243,7 @@
                     "target": "sp_2.object"
                 },
                 {
-                    "source": ".binding_mode",
+                    "source": ".enable",
                     "target": "sp_2.value"
                 },
                 {
@@ -231,7 +251,7 @@
                     "target": "sp_3.object"
                 },
                 {
-                    "source": ".vertex_indices",
+                    "source": ".binding_mode",
                     "target": "sp_3.value"
                 },
                 {
@@ -239,7 +259,7 @@
                     "target": "sp_4.object"
                 },
                 {
-                    "source": ".target_geometry",
+                    "source": ".component_tag",
                     "target": "sp_4.value"
                 },
                 {
@@ -247,7 +267,7 @@
                     "target": "sp_5.object"
                 },
                 {
-                    "source": ".stiffness",
+                    "source": ".vertex_indices",
                     "target": "sp_5.value"
                 },
                 {
@@ -255,7 +275,7 @@
                     "target": "sp_6.object"
                 },
                 {
-                    "source": ".max_distance",
+                    "source": ".target_geometry",
                     "target": "sp_6.value"
                 },
                 {
@@ -263,7 +283,7 @@
                     "target": "sp_7.object"
                 },
                 {
-                    "source": ".weights",
+                    "source": ".stiffness",
                     "target": "sp_7.value"
                 },
                 {
@@ -271,7 +291,7 @@
                     "target": "sp_8.object"
                 },
                 {
-                    "source": ".target_domain",
+                    "source": ".damping_ratio",
                     "target": "sp_8.value"
                 },
                 {
@@ -279,7 +299,7 @@
                     "target": "sp_9.object"
                 },
                 {
-                    "source": ".source_index",
+                    "source": ".max_distance",
                     "target": "sp_9.value"
                 },
                 {
@@ -287,11 +307,27 @@
                     "target": "sp_10.object"
                 },
                 {
-                    "source": ".damping_ratio",
+                    "source": ".weights",
                     "target": "sp_10.value"
                 },
                 {
                     "source": "sp_10.out_object",
+                    "target": "sp_11.object"
+                },
+                {
+                    "source": ".target_domain",
+                    "target": "sp_11.value"
+                },
+                {
+                    "source": "sp_11.out_object",
+                    "target": "sp_12.object"
+                },
+                {
+                    "source": ".source_index",
+                    "target": "sp_12.value"
+                },
+                {
+                    "source": "sp_12.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -313,52 +349,62 @@
                 {
                     "valueName": "sp_1.key",
                     "valueType": "string",
-                    "value": "enable"
+                    "value": "geometry"
                 },
                 {
                     "valueName": "sp_2.key",
                     "valueType": "string",
-                    "value": "binding_mode"
+                    "value": "enable"
                 },
                 {
                     "valueName": "sp_3.key",
                     "valueType": "string",
-                    "value": "vertex_indices"
+                    "value": "binding_mode"
                 },
                 {
                     "valueName": "sp_4.key",
                     "valueType": "string",
-                    "value": "target_geometry"
+                    "value": "component_tag"
                 },
                 {
                     "valueName": "sp_5.key",
                     "valueType": "string",
-                    "value": "stiffness"
+                    "value": "vertex_indices"
                 },
                 {
                     "valueName": "sp_6.key",
                     "valueType": "string",
-                    "value": "max_distance"
+                    "value": "target_geometry"
                 },
                 {
                     "valueName": "sp_7.key",
                     "valueType": "string",
-                    "value": "weights"
+                    "value": "stiffness"
                 },
                 {
                     "valueName": "sp_8.key",
                     "valueType": "string",
-                    "value": "target_domain"
+                    "value": "damping_ratio"
                 },
                 {
                     "valueName": "sp_9.key",
                     "valueType": "string",
-                    "value": "source_index"
+                    "value": "max_distance"
                 },
                 {
                     "valueName": "sp_10.key",
                     "valueType": "string",
-                    "value": "damping_ratio"
+                    "value": "weights"
+                },
+                {
+                    "valueName": "sp_11.key",
+                    "valueType": "string",
+                    "value": "target_domain"
+                },
+                {
+                    "valueName": "sp_12.key",
+                    "valueType": "string",
+                    "value": "source_index"
                 }
             ]
         }

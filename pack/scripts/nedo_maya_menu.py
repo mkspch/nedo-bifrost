@@ -127,12 +127,21 @@ def open_demos_folder(*_args) -> None:
 
 
 def show_about(*_args) -> None:
+    import json
     import maya.cmds as cmds
 
     pack_root = _get_pack_root()
+    version = "1.2.0"
+    cfg_path = pack_root / "nedo_pack_config.json"
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            version = cfg["AminoConfigurations"][0].get("libraryVersion", version)
+        except Exception:
+            pass
     msg = (
         "NeDO Neural Physics Solver for Maya Bifrost\n"
-        "Version 1.0.0\n\n"
+        f"Version {version}\n\n"
         f"Pack Root: {pack_root}\n"
         "Nodes: Simulation::NeDO::*\n\n"
         "Based on Neural Deformable Optimizer (Zhou et al.)."

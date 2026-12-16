@@ -419,6 +419,104 @@ def build_glue_pairs_from_proximity(
     return indices, ratios
 
 
+def compute_island_ids(
+    num_vertices: int,
+    elem_list: list[np.ndarray] | None,
+    counts: list[int],
+    offsets: list[int],
+) -> np.ndarray:
+    """Assign a unique island ID per disconnected mesh piece across all sources in a domain.
+
+    Separate sources always receive distinct island IDs, and disconnected shards inside a single
+    merged mesh (e.g. Voronoi-shattered walls) also receive distinct island IDs via connected
+    components over their face/tet topology.
+    """
+    islands = np.zeros(num_vertices, dtype=np.int64)
+    next_id = 0
+    if elem_list and len(elem_list) == len(counts):
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        for nv, off, elems in zip(counts, offsets, elem_list):
+            if nv <= 0:
+                continue
+            if elems is not None and len(elems) > 0:
+                local_e = np.asarray(elems, dtype=np.int64) - off
+                # Connect vertex 0 of each face/tet to its other vertices (sufficient for connectivity)
+                k = local_e.shape[1]
+                rows = np.repeat(local_e[:, 0], k - 1)
+                cols = local_e[:, 1:].reshape(-1)
+                valid = (rows >= 0) & (rows < nv) & (cols >= 0) & (cols < nv)
+                rows, cols = rows[valid], cols[valid]
+                data = np.ones(len(rows), dtype=np.int8)
+                adj = coo_matrix((data, (rows, cols)), shape=(nv, nv))
+                n_comp, labels = connected_components(adj, directed=False)
+                islands[off:off + nv] = labels.astype(np.int64) + next_id
+                next_id += int(n_comp)
+            else:
+                islands[off:off + nv] = next_id
+                next_id += 1
+    else:
+        for nv, off in zip(counts, offsets):
+            if nv > 0:
+                islands[off:off + nv] = next_id
+                next_id += 1
+    return islands
+
+
+def build_auto_glue_pairs(
+    positions: np.ndarray,
+    island_ids: np.ndarray,
+    max_distance: float,
+    max_per_vertex: int = 4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Automatically glue nearby vertices belonging to different sources/islands within `max_distance`."""
+    if len(positions) == 0 or max_distance <= 0.0:
+        return np.empty((0, 3), dtype=np.int64), np.empty((0,), dtype=np.float32)
+
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(positions)
+    pairs = tree.query_pairs(r=max_distance, output_type="ndarray")
+    if len(pairs) == 0:
+        return np.empty((0, 3), dtype=np.int64), np.empty((0,), dtype=np.float32)
+
+    u = pairs[:, 0]
+    v = pairs[:, 1]
+    diff_island = island_ids[u] != island_ids[v]
+    u = u[diff_island]
+    v = v[diff_island]
+    if len(u) == 0:
+        return np.empty((0, 3), dtype=np.int64), np.empty((0,), dtype=np.float32)
+
+    # Sort by distance so capping per-vertex bonds always keeps the closest cross-island neighbors
+    dists = np.linalg.norm(positions[u] - positions[v], axis=-1)
+    order = np.argsort(dists)
+    u = u[order]
+    v = v[order]
+    if max_per_vertex > 0:
+        deg = np.zeros(len(positions), dtype=np.int32)
+        keep_u: list[int] = []
+        keep_v: list[int] = []
+        for a, b in zip(u.tolist(), v.tolist()):
+            if deg[a] < max_per_vertex and deg[b] < max_per_vertex:
+                deg[a] += 1
+                deg[b] += 1
+                keep_u.append(a)
+                keep_v.append(b)
+        if not keep_u:
+            return np.empty((0, 3), dtype=np.int64), np.empty((0,), dtype=np.float32)
+        va = np.asarray(keep_u, dtype=np.int64)
+        vb = np.asarray(keep_v, dtype=np.int64)
+    else:
+        va = u.astype(np.int64)
+        vb = v.astype(np.int64)
+
+    indices = np.stack([va, vb, vb], axis=-1).astype(np.int64)
+    ratios = np.zeros(len(va), dtype=np.float32)
+    return indices, ratios
+
+
 def compile_constraints(
     num_vertices: int,
     rest_positions: np.ndarray,
@@ -442,6 +540,7 @@ def compile_constraints(
     stitch_rat_chunks: list[np.ndarray] = []
     stitch_brk_chunks: list[np.ndarray] = []
     stitch_w_chunks: list[np.ndarray] = []
+    stitch_k_chunks: list[float] = []
     stitch_weight_bindings: list[dict] = []
     stitch_stiffness: float | None = None
     stitch_cursor = 0
@@ -483,25 +582,65 @@ def compile_constraints(
             stitch_w_chunks.append(w_init)
             stitch_cursor += n_s
             k = float(spec.get("stiffness", 1000.0))
+            stitch_k_chunks.append(k)
+            if spec.get("weight_key"):
+                stitch_weight_bindings[-1]["stiff_k"] = k
             stitch_stiffness = k if stitch_stiffness is None else max(stitch_stiffness, k)
 
     for spec in glue_specs:
-        g_idx, g_rat = build_glue_pairs_from_proximity(
-            spec["positions_a"],
-            int(spec["offset_a"]),
-            spec["positions_b"],
-            int(spec["offset_b"]),
-            float(spec.get("max_distance", 0.01)),
-        )
+        if spec.get("auto_all"):
+            pos_list = spec["pos_list"]
+            src_offsets = spec["offsets"]
+            counts = [len(p) for p in pos_list]
+            all_pos = np.concatenate(pos_list, axis=0) if pos_list else np.empty((0, 3), dtype=np.float32)
+            # Map local compact index -> global domain vertex index
+            local_to_global = np.concatenate([
+                np.arange(off, off + cnt, dtype=np.int64) for off, cnt in zip(src_offsets, counts)
+            ]) if pos_list else np.empty((0,), dtype=np.int64)
+            compact_offsets = []
+            c_off = 0
+            for cnt in counts:
+                compact_offsets.append(c_off)
+                c_off += cnt
+            # Re-base elem_list to compact offsets if provided
+            raw_el = spec.get("elem_list")
+            compact_el = None
+            if raw_el and len(raw_el) == len(pos_list):
+                compact_el = [
+                    (np.asarray(el, dtype=np.int64) - old_off + new_off) if (el is not None and len(el) > 0) else None
+                    for el, old_off, new_off in zip(raw_el, src_offsets, compact_offsets)
+                ]
+            islands = compute_island_ids(len(all_pos), compact_el, counts, compact_offsets)
+            g_idx, g_rat = build_auto_glue_pairs(
+                all_pos,
+                islands,
+                float(spec.get("max_distance", 0.01)),
+            )
+            if len(g_idx) > 0:
+                g_idx = local_to_global[g_idx]
+            base_off_w = 0
+            src_len_w = num_vertices
+        else:
+            g_idx, g_rat = build_glue_pairs_from_proximity(
+                spec["positions_a"],
+                int(spec["offset_a"]),
+                spec["positions_b"],
+                int(spec["offset_b"]),
+                float(spec.get("max_distance", 0.01)),
+            )
+            base_off_w = int(spec["offset_a"])
+            src_len_w = len(spec["positions_a"])
         if len(g_idx) > 0:
             n_g = len(g_idx)
             brk = float(spec.get("break_distance", 0.0))
-            local_a = (g_idx[:, 0] - int(spec["offset_a"])).astype(np.int64)
+            local_a = (g_idx[:, 0] - base_off_w).astype(np.int64)
             w_arr = spec.get("weights")
-            if w_arr is not None and len(w_arr) == len(spec["positions_a"]):
+            if w_arr is not None and len(w_arr) == src_len_w:
                 w_init = np.clip(w_arr[local_a].astype(np.float32), 0.0, 1e6)
             elif w_arr is not None and len(w_arr) == n_g:
                 w_init = np.clip(w_arr.astype(np.float32), 0.0, 1e6)
+            elif w_arr is not None and len(w_arr) == 1:
+                w_init = np.full(n_g, float(np.clip(w_arr[0], 0.0, 1e6)), dtype=np.float32)
             else:
                 w_init = np.ones(n_g, dtype=np.float32)
             if spec.get("weight_key"):
@@ -511,7 +650,7 @@ def compile_constraints(
                     "end": stitch_cursor + n_g,
                     "kind": "glue",
                     "local_ids": local_a,
-                    "src_len": len(spec["positions_a"]),
+                    "src_len": src_len_w,
                 })
             stitch_idx_chunks.append(g_idx)
             stitch_rat_chunks.append(g_rat)
@@ -519,16 +658,27 @@ def compile_constraints(
             stitch_w_chunks.append(w_init)
             stitch_cursor += n_g
             k = float(spec.get("stiffness", 5000.0))
+            stitch_k_chunks.append(k)
+            if spec.get("weight_key"):
+                stitch_weight_bindings[-1]["stiff_k"] = k
             stitch_stiffness = k if stitch_stiffness is None else max(stitch_stiffness, k)
 
     if stitch_stiffness is None:
         stitch_stiffness = 1000.0
+    elif stitch_stiffness > 0.0:
+        for i_k, k_val in enumerate(stitch_k_chunks):
+            scale = k_val / stitch_stiffness
+            if abs(scale - 1.0) > 1e-6:
+                stitch_w_chunks[i_k] = stitch_w_chunks[i_k] * scale
+        for b in stitch_weight_bindings:
+            b["stiff_scale"] = b.pop("stiff_k", stitch_stiffness) / stitch_stiffness
 
     attach_id_chunks: list[np.ndarray] = []
     attach_body_chunks: list[np.ndarray] = []
     attach_bary_chunks: list[np.ndarray] = []
     attach_off_chunks: list[np.ndarray] = []
     attach_w_chunks: list[np.ndarray] = []
+    attach_k_chunks: list[float] = []
     attach_damp_chunks: list[np.ndarray] = []
     attach_weight_bindings: list[dict] = []
     attach_cursor = 0
@@ -626,10 +776,20 @@ def compile_constraints(
             attach_damp_chunks.append(np.full(n_a, d_ratio, dtype=np.float32))
             attach_cursor += n_a
             k_att = float(spec.get("stiffness", 1000.0))
+            attach_k_chunks.append(k_att)
+            if spec.get("weight_key"):
+                attach_weight_bindings[-1]["stiff_k"] = k_att
             attachment_stiffness = k_att if attachment_stiffness is None else max(attachment_stiffness, k_att)
 
     if attachment_stiffness is None:
         attachment_stiffness = 1000.0
+    elif attachment_stiffness > 0.0:
+        for i_k, k_val in enumerate(attach_k_chunks):
+            scale = k_val / attachment_stiffness
+            if abs(scale - 1.0) > 1e-6:
+                attach_w_chunks[i_k] = attach_w_chunks[i_k] * scale
+        for b in attach_weight_bindings:
+            b["stiff_scale"] = b.pop("stiff_k", attachment_stiffness) / attachment_stiffness
 
     stitch_indices = (
         torch.as_tensor(np.concatenate(stitch_idx_chunks, axis=0), dtype=torch.long, device=device)
