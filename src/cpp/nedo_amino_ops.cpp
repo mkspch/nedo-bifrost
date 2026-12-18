@@ -118,7 +118,8 @@ struct ClothMatParams {
     float tri_ke = 10.0f;
     float tri_ka = 20.0f;
     float edge_ke = 0.001f;
-    float friction = 0.6f;
+    float friction = 0.6f;      // body/collider contact friction
+    float self_friction = 0.6f; // source's own cloth-on-cloth friction (unless overridden in settings)
 };
 
 ClothMatParams resolve_cloth_material(Bifrost::Object const& w, bool has_col_friction, float col_friction) {
@@ -127,8 +128,9 @@ ClothMatParams resolve_cloth_material(Bifrost::Object const& w, bool has_col_fri
     m.tri_ke   = get_float(w, "stretch_stiffness", 10.0f);
     m.tri_ka   = get_float(w, "area_stiffness", 20.0f);
     m.edge_ke  = get_float(w, "bend_stiffness", 1e-3f);
-    m.friction = get_float(w, "friction", 0.6f);
-    if (has_col_friction) m.friction = col_friction;
+    float src_f = std::max(0.0f, get_float(w, "friction", 0.6f));
+    m.self_friction = src_f;
+    m.friction = has_col_friction ? std::sqrt(src_f * std::max(0.0f, col_friction)) : src_f;
     return m;
 }
 
@@ -136,7 +138,8 @@ struct TetMatParams {
     float density = 1000.0f;
     float young_modulus = 100000.0f;
     float poisson_ratio = 0.4f;
-    float friction = 0.6f;
+    float friction = 0.6f;      // body/collider contact friction
+    float self_friction = 0.6f; // source's own self-collision friction (unless overridden in settings)
 };
 
 TetMatParams resolve_tet_material(Bifrost::Object const& w, bool has_col_friction, float col_friction) {
@@ -144,8 +147,9 @@ TetMatParams resolve_tet_material(Bifrost::Object const& w, bool has_col_frictio
     m.density       = get_float_alt(w, "mass_density", "density", 1000.0f);
     m.young_modulus = get_float_alt(w, "stiffness", "young_modulus", 100000.0f);
     m.poisson_ratio = get_float_alt(w, "volume_preservation", "poisson_ratio", 0.4f);
-    m.friction      = get_float(w, "friction", 0.6f);
-    if (has_col_friction) m.friction = col_friction;
+    float src_f     = std::max(0.0f, get_float(w, "friction", 0.6f));
+    m.self_friction = src_f;
+    m.friction      = has_col_friction ? std::sqrt(src_f * std::max(0.0f, col_friction)) : src_f;
     return m;
 }
 
@@ -833,12 +837,13 @@ void nedo_solve_step(
         sid = fnv1a_str(sid, tear_mode);
         int s_start = get_int(*s.wrapper, "start_frame", start_frame);
         ClothMatParams cm = resolve_cloth_material(*s.wrapper, has_col_friction, col_friction);
-        float m[7] = {
+        float m[8] = {
             cm.density,
             cm.tri_ke,
             cm.tri_ka,
             cm.edge_ke,
             cm.friction,
+            cm.self_friction,
             en_tear ? tear_th : -1.0f,
             static_cast<float>(s_start),
         };
@@ -848,11 +853,12 @@ void nedo_solve_step(
         int s_start = get_int(*s.wrapper, "start_frame", start_frame);
         bool surf_only = get_bool(*s.wrapper, "surface_only_output", false);
         TetMatParams tm = resolve_tet_material(*s.wrapper, has_col_friction, col_friction);
-        float m[6] = {
+        float m[7] = {
             tm.density,
             tm.young_modulus,
             tm.poisson_ratio,
             tm.friction,
+            tm.self_friction,
             static_cast<float>(s_start),
             surf_only ? 1.0f : 0.0f,
         };
@@ -957,7 +963,8 @@ void nedo_solve_step(
                << "\"tri_ke\":" << cm.tri_ke << ","
                << "\"tri_ka\":" << cm.tri_ka << ","
                << "\"edge_ke\":" << cm.edge_ke << ","
-               << "\"friction\":" << cm.friction
+               << "\"friction\":" << cm.friction << ","
+               << "\"cloth_friction\":" << cm.self_friction
                << "}}";
             int64_t nv = static_cast<int64_t>(s.positions.size() / 3);
             int64_t nf = static_cast<int64_t>(s.faces.size() / 3);
@@ -987,7 +994,8 @@ void nedo_solve_step(
                << "\"density\":" << tm.density << ","
                << "\"young_modulus\":" << tm.young_modulus << ","
                << "\"poisson_ratio\":" << tm.poisson_ratio << ","
-               << "\"friction\":" << tm.friction
+               << "\"friction\":" << tm.friction << ","
+               << "\"cloth_friction\":" << tm.self_friction
                << "}}";
             int64_t nv = static_cast<int64_t>(s.positions.size() / 3);
             int64_t nt = static_cast<int64_t>(s.tets.size() / 4);

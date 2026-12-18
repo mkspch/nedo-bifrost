@@ -1408,6 +1408,8 @@ def build_session(
     if sc_fric_val is not None:
         for cs in meta.get("cloth_sources", []):
             cs.setdefault("material", {})["cloth_friction"] = sc_fric_val
+        for ts in meta.get("tet_sources", []):
+            ts.setdefault("material", {})["cloth_friction"] = sc_fric_val
 
     collider_sign_mode = str(settings.get("collider_sign_mode", "auto"))
     compute_energy = bool(settings.get("compute_energy", False))
