@@ -17,7 +17,7 @@ DOCS: dict[str, str] = {
 
 Runs the **NeDO (Neural Deformable Optimizer)** GPU physics solver for cloth, stitched garment panels, and tetrahedral volumetric soft bodies (including coupled cloth + soft-body hybrid scenes).
 
-Connect one or more sources (`make_nedo_cloth`, `make_nedo_tet`), colliders (`make_nedo_collider` or native `Simulation::Common::collider`), optional Bifrost influences, constraints (`nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, `nedo_glue_constraint`), and a `nedo_solver_settings` node.
+Connect one or more sources (`make_nedo_cloth`, `make_nedo_tet`, `make_nedo_strand`), colliders (`make_nedo_collider` or native `Simulation::Common::collider`), optional Bifrost influences, constraints (`nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, `nedo_glue_constraint`, `nedo_pressure_constraint`, `nedo_distance_constraint`, `nedo_struts_constraint`), and a `nedo_solver_settings` node.
 
 > **Tips:**
 > - Set Maya's Time Slider playback speed to **Play every frame** for accurate sequential simulation.
@@ -29,7 +29,7 @@ Connect one or more sources (`make_nedo_cloth`, `make_nedo_tet`), colliders (`ma
 
 ### `sources`
 
-One or more cloth or soft-body source objects created by `make_nedo_cloth` or `make_nedo_tet`. Supports fan-in (connect multiple source nodes directly).
+One or more cloth, soft-body, or strand source objects created by `make_nedo_cloth`, `make_nedo_tet`, or `make_nedo_strand`. Supports fan-in (connect multiple source nodes directly).
 
 ### `colliders`
 
@@ -41,7 +41,7 @@ Optional native Bifrost influence nodes (such as `wind_influence`, `drag_influen
 
 ### `constraints`
 
-Optional constraint objects created by `nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, or `nedo_glue_constraint`. Supports fan-in.
+Optional constraint objects created by `nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, `nedo_glue_constraint`, `nedo_pressure_constraint`, `nedo_distance_constraint`, or `nedo_struts_constraint`. Supports fan-in.
 
 ### `settings`
 
@@ -56,6 +56,10 @@ An array of simulated polygon meshes corresponding to all active cloth sources, 
 ### `tet_mesh`
 
 An array of simulated volumetric meshes corresponding to all active tetrahedral soft-body sources, in connection order.
+
+### `strand_geo`
+
+An array of simulated Bifrost `strands` corresponding to all active `make_nedo_strand` sources (hair, cables, ropes), reconstructed directly from the solved ribbon or tube vertices. Connect to `output` or a Bifrost `terminal` node to render natively in Viewport 2.0.
 
 ### `diagnostic_geo`
 
@@ -117,6 +121,10 @@ Out-of-plane bending stiffness (`edge_ke`). Controls fold sharpness and drape so
 
 Coefficient of friction between the cloth and colliders (and cloth-to-cloth self-contact). `0.0` is frictionless; `0.4 - 0.8` is typical for fabric on skin or floors.
 
+### `damping`
+
+Local air damping applied only to this cloth source (`0.0` to `10.0`, default `0.0`). Added on top of `nedo_solver_settings.damping`, allowing heavy damping on crumpled paper or crushed metal without slowing down other objects in the same solver.
+
 ### `enable_tearing`
 
 Enables dynamic edge-splitting cloth tearing during simulation. When `true`, any cloth edge stretched beyond `tear_stretch` splits the mesh topology live and continues simulating the ripped fabric.
@@ -124,6 +132,22 @@ Enables dynamic edge-splitting cloth tearing during simulation. When `true`, any
 ### `tear_stretch`
 
 Edge stretch ratio (`current_length / rest_length`) above which a cloth edge tears when `enable_tearing` is enabled (default `1.35`, meaning 35% stretch beyond rest length). Lower values (`1.15 - 1.25`) tear easily like paper; higher values (`1.5+`) require heavy impact.
+
+### `enable_plasticity`
+
+Enables GPU elastoplastic permanent deformation (crumpled paper, dented foil, creased leather). When triangle strain exceeds `yield_threshold`, the cloth's rest shape updates in-place on the GPU without breaking CUDA Graph capture. Rewinding to the start frame restores the original undeformed rest shape instantly.
+
+### `yield_threshold`
+
+Minimum strain ratio above which permanent plastic deformation begins (default `0.15`, or 15% strain). Lower values dent or crease easily; higher values stay elastic under light folding.
+
+### `plastic_rate`
+
+Blending rate controlling how quickly excess strain converts into permanent rest-shape deformation per frame (`0.01` to `1.0`, default `0.2`).
+
+### `max_plastic_strain`
+
+Maximum allowed cumulative plastic deformation ratio (`0.05` to `2.0`, default `0.5`). Prevents runaway shrinking or ballooning under extreme impacts.
 
 ### `mass_weights`
 
@@ -204,6 +228,26 @@ Incompressibility (Poisson's ratio, `0.0` to `0.49`). `0.0` allows sponge-like v
 ### `friction`
 
 Coefficient of friction against colliders and other simulated bodies (`0.0` = frictionless, `0.6` = default).
+
+### `damping`
+
+Local velocity damping applied only to this soft-body source (`0.0` to `10.0`, default `0.0`). Added on top of `nedo_solver_settings.damping` so you can calm one soft body without damping bouncy objects in the same solver.
+
+### `enable_plasticity`
+
+Enables GPU elastoplastic permanent deformation for volumetric soft bodies (clay, dented metal, crushed foam, mud). When tetrahedral Green-Lagrange strain exceeds `yield_threshold`, each tetrahedron's rest matrix blends in-place on the GPU with zero CUDA Graph rebuilds. Rewinding to the start frame restores the original undeformed shape.
+
+### `yield_threshold`
+
+Minimum volumetric strain above which permanent plastic yielding begins (default `0.15`).
+
+### `plastic_rate`
+
+Fraction of excess strain absorbed into permanent deformation per frame (`0.01` to `1.0`, default `0.2`).
+
+### `max_plastic_strain`
+
+Safety cap on total cumulative plastic strain (`0.05` to `2.0`, default `0.5`) to prevent degenerate tetrahedra under heavy crushing.
 
 ### `mass_weights`
 
@@ -637,6 +681,26 @@ Captures the GPU solver step into a CUDA Graph for minimal CPU launch overhead (
 
 Caches simulated frames in RAM inside the solver session so scrubbing backward or replaying already-computed frames is instant (default `true`). Automatically invalidates when input geometry or parameters change.
 
+### `use_tf32`
+
+Enables TensorFloat-32 (`TF32`) acceleration for PyTorch matrix multiplications on RTX 30/40/50 GPUs (default `true`). Provides faster neural optimizer steps while keeping all physics positions and forces in full FP32. Disable when strict bit-for-bit FP32 reproducibility is required.
+
+### `use_torch_compile`
+
+Optionally compiles the NeDO neural optimizer MLP with `torch.compile(mode="reduce-overhead")` (default `false`). Adds a one-time warmup compile delay on the first frame; falls back cleanly to eager mode if Triton/Inductor is unavailable.
+
+### `deterministic_mode`
+
+Enforces deterministic PyTorch/CUDA algorithms and fixed random seeds (`default: false`). Useful for reproducible render-farm caches; disables TF32 and may slightly reduce frame rate.
+
+### `collision_search_mode`
+
+Selects the broadphase collision acceleration structure used by the GPU solver:
+
+- **`Standard (Spatial Hash)`** *(default)*: Classic Warp spatial hash grid. Most general and predictable across all scene types.
+- **`Fast Dense (Meshlet)`**: Triangle-meshlet broadphase tuned for high-resolution garments and dense self-colliding meshes.
+- **`Fast Coherent (BVH8)`**: 8-wide BVH broadphase tuned for spatially coherent rigid/tet clusters and open scenes.
+
 ## Outputs
 
 ### `solver_settings`
@@ -687,6 +751,215 @@ The volumetric surface mesh with `tet_indices` embedded as an object property. C
 ### `tet_indices`
 
 Flat array of 0-based tetrahedral vertex indices (`4 * num_tets` integers), also exposed for inspection or custom wiring.
+""",
+    "Simulation_NeDO_make_nedo_strand.md": """# `make_nedo_strand`
+
+Simulates Bifrost `strands` (hair, cables, ropes, wires, tassels) inside the NeDO neural physics solver by wrapping each strand into a thin ribbon strip or 3-sided prism tube on the GPU and reconstructing deformed Bifrost strands on `simulate_nedo.strand_geo`.
+
+Connect `strand_source` directly to `simulate_nedo.sources`.
+
+## Inputs
+
+### `strands`
+
+One or more Bifrost `strands` geometry objects (for example from `construct_strands` or Maya curves converted to strands). Supports fan-in.
+
+### `enable`
+
+Enables or disables this strand source.
+
+### `start_frame`
+
+The frame on which this strand source enters the simulation.
+
+### `initial_velocity`
+
+Initial launch velocity in **scene units per second** (`cm/s` in Maya).
+
+### `ribbon_width`
+
+Cross-sectional thickness of the internal collision ribbon or tube in **scene units (cm in Maya)** (default `0.5` cm). Larger values make cables stiffer and prevent thin strands from slipping through colliders.
+
+### `profile`
+
+Cross-section geometry used internally by the cloth solver:
+
+- **`Ribbon Strip`** *(default)*: Lightweight 2-vertex-per-point flat strip (fastest, ideal for hair locks, ribbons, and dense fur guides).
+- **`Cable Tube`**: 3-vertex-per-point triangular prism tube (adds torsional/twisting resistance for thick cables, hoses, and ropes).
+
+### `pin_roots`
+
+Automatically pins the first vertex (root) of every strand to its live per-frame world position (default `true`). Animating or deforming the scalp/emitter mesh automatically drives all hair roots inside CUDA Graph with zero extra constraint nodes. Disable for free-falling ropes or unpinned cables.
+
+### `mass_density`
+
+Areal mass density of the strand ribbon in **kg/m^2** (default `2.0`). Thin ribbons have much smaller surface area than cloth sheets, so values of `1.5 - 4.0` give hair and cables realistic weight.
+
+### `stretch_stiffness`
+
+Tensile stiffness along the strand length (default `25.0`). Increase for inextensible steel cables or ropes.
+
+### `area_stiffness`
+
+Cross-section preservation stiffness (default `25.0`).
+
+### `bend_stiffness`
+
+Out-of-plane bending stiffness controlling curl retention and cable stiffness (default `0.005`). Use `0.0005 - 0.002` for soft hair and `0.02 - 0.1` for stiff cables.
+
+### `friction`
+
+Coefficient of friction against colliders and other strands (`0.0` to `1.0`, default `0.4`).
+
+### `damping`
+
+Local air damping applied only to this strand source (`0.0` to `10.0`, default `1.5`). Calms hair and cables after collisions without affecting cloth or soft bodies simulated in the same `simulate_nedo` node.
+
+> **Tip:** Enable any `diagnostic_display` mode on `nedo_solver_settings` and toggle **`D`** on your `terminal` node to visually inspect the exact simulated 3D **Ribbon Strip** or **Cable Tube** proxy mesh at your current `ribbon_width`.
+
+## Outputs
+
+### `strand_source`
+
+The packaged NeDO strand source array. Connect directly to `simulate_nedo.sources`.
+""",
+    "Simulation_NeDO_nedo_pressure_constraint.md": """# `nedo_pressure_constraint`
+
+Adds closed-mesh internal air pressure (volume preservation and inflation) to a NeDO cloth source, ideal for balloons, inflatable cushions, tires, and soft air-filled props.
+
+Connect `constraint` to `simulate_nedo.constraints`. Optionally wire the target cloth mesh into `geometry` to auto-resolve `target_domain` and `source_index` visually.
+
+## Inputs
+
+### `geometry`
+
+Optional visual reference to the closed cloth mesh this pressure constraint acts on. Automatically resolves `target_domain` and `source_index`.
+
+### `enable`
+
+Enables or disables this pressure constraint.
+
+### `pressure_scale`
+
+Target volume multiplier relative to the start-frame enclosed volume (`1.0` = hold original rest volume, `1.5` = inflate to 150% volume, `0.5` = deflate to 50% volume). Can be keyframed live over time without resetting the simulation.
+
+### `pump_rate`
+
+Continuous inflation or deflation rate in rest-volume fraction per second, similar to Maya nCloth Pump Rate (`0.0` = steady pressure, `+0.5` = inflates by +50% of rest volume per second, `-0.5` = deflates by -50% per second). Runs live inside CUDA Graph with zero rebuilds.
+
+### `stiffness`
+
+Bulk pressure stiffness resisting volume change (default `15.0`). Typical cloth range: `2 - 8` (soft, easily squashed pouch), `10 - 30` (firm inflated balloon), `50 - 100` (taut high-pressure tire).
+
+### `target_domain`
+
+Solver domain (`cloth` or `tet`). Automatically resolved when `geometry` is connected.
+
+### `source_index`
+
+0-based source index within the target domain. Automatically resolved when `geometry` is connected.
+
+## Outputs
+
+### `constraint`
+
+The packaged NeDO pressure constraint array. Connect directly to `simulate_nedo.constraints`.
+""",
+    "Simulation_NeDO_nedo_distance_constraint.md": """# `nedo_distance_constraint`
+
+Creates spring distance constraints between vertex pairs, either automatically by proximity on connected `geometry` meshes or explicitly from custom Bifrost `strands` (where each strand segment connects its nearest mesh vertices).
+
+Enable `nedo_solver_settings -> Diagnostics -> Constraint Tension` to visualize all active distance springs as live colored strands in Viewport 2.0.
+
+## Inputs
+
+### `geometry`
+
+One or more simulated meshes to bind with distance springs. Supports fan-in. When `strands` is empty, vertex pairs within `max_distance` are linked automatically.
+
+### `strands`
+
+Optional Bifrost `strands` object defining explicit spring connections. Each strand's start and end points snap to their nearest mesh vertices on frame 1.
+
+### `enable`
+
+Enables or disables this distance constraint.
+
+### `max_distance`
+
+Maximum search radius in **scene units (cm in Maya)** used to generate proximity pairs when `strands` is not connected (default `5.0` cm).
+
+### `rest_scale`
+
+Multiplier applied to each spring's start-frame rest length (`1.0` = hold rest distance, `0.7` = contract like bungee cords, `1.3` = expand).
+
+### `stiffness`
+
+Spring stiffness resisting stretch and compression (default `500.0`).
+
+### `break_distance`
+
+Stretch distance threshold in **scene units (cm in Maya)** above which an individual spring permanently snaps (`0.0` = unbreakable).
+
+### `target_domain`
+
+Solver domain (`cloth` or `tet`). Automatically resolved when `geometry` is connected.
+
+### `source_index`
+
+0-based source index within the target domain. Automatically resolved when `geometry` is connected.
+
+## Outputs
+
+### `constraint`
+
+The packaged NeDO distance constraint array. Connect directly to `simulate_nedo.constraints`.
+""",
+    "Simulation_NeDO_nedo_struts_constraint.md": """# `nedo_struts_constraint`
+
+Automatically generates internal structural support struts across the interior of a closed cloth mesh (similar to Houdini Vellum Struts), turning hollow shells into lightweight, squishy soft bodies without tetrahedral meshing.
+
+Enable `nedo_solver_settings -> Diagnostics -> Constraint Tension` to inspect the generated internal struts as live colored strands in Viewport 2.0.
+
+## Inputs
+
+### `geometry`
+
+Optional visual reference to the closed cloth mesh to brace with internal struts. Automatically resolves `target_domain` and `source_index`.
+
+### `enable`
+
+Enables or disables this struts constraint.
+
+### `strut_count`
+
+Target number of internal cross-mesh struts generated along inward vertex normals on the start frame (default `256`). Higher counts produce firmer, more uniform structural support.
+
+### `stiffness`
+
+Axial stiffness of the internal struts (default `10.0`). Typical cloth range: `1 - 5` (soft plush cushion), `8 - 25` (bouncy squishy ball), `40 - 100` (firm rubber).
+
+### `max_distance`
+
+Optional maximum strut length in **scene units (cm in Maya)** (`0.0` = auto-detect from mesh bounding box).
+
+### `break_distance`
+
+Stretch threshold in **scene units (cm in Maya)** above which an internal strut permanently snaps (`0.0` = unbreakable). Useful for crushable cans or collapsible packaging.
+
+### `target_domain`
+
+Solver domain (`cloth` or `tet`). Automatically resolved when `geometry` is connected.
+
+### `source_index`
+
+0-based source index within the target domain. Automatically resolved when `geometry` is connected.
+
+## Outputs
+
+### `constraint`
+
+The packaged NeDO struts constraint array. Connect directly to `simulate_nedo.constraints`.
 """,
 }
 

@@ -10,19 +10,33 @@ $RuntimeDir = Join-Path $Root "pack\runtime"
 $PyDir = Join-Path $RuntimeDir "python"
 $PyExe = Join-Path $PyDir "python.exe"
 $ThirdPartyNedo = Join-Path $Root "third_party\nedo"
+$NedoUpstreamCommit = "7fdfb8c074c44d8257089f992e37cb431ed58933"
 $WeightsDir = Join-Path $Root "pack\weights"
 $WarpCacheDir = Join-Path $RuntimeDir ".warp_cache"
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $WeightsDir, $WarpCacheDir | Out-Null
 
-# 1. Clone upstream zhojyu/nedo if not present
+# 1. Clone or sync upstream zhojyu/nedo to pinned commit
 if (-not (Test-Path (Join-Path $ThirdPartyNedo "nedo\__init__.py"))) {
-    Write-Host "[1/4] Cloning upstream zhojyu/nedo..."
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ThirdPartyNedo) | Out-Null
-    git clone --depth 1 https://github.com/zhojyu/nedo.git $ThirdPartyNedo
-    if ($LASTEXITCODE -ne 0) { throw "git clone zhojyu/nedo failed" }
+    Write-Host "[1/4] Cloning upstream zhojyu/nedo (pinned to $($NedoUpstreamCommit.Substring(0,8)))..."
+    New-Item -ItemType Directory -Force -Path $ThirdPartyNedo | Out-Null
+    git -C $ThirdPartyNedo init -q
+    git -C $ThirdPartyNedo remote add origin https://github.com/zhojyu/nedo.git
+    git -C $ThirdPartyNedo fetch --depth 1 origin $NedoUpstreamCommit
+    if ($LASTEXITCODE -ne 0) { throw "git fetch zhojyu/nedo ($NedoUpstreamCommit) failed" }
+    git -C $ThirdPartyNedo checkout --force $NedoUpstreamCommit
+    if ($LASTEXITCODE -ne 0) { throw "git checkout zhojyu/nedo ($NedoUpstreamCommit) failed" }
 } else {
-    Write-Host "[1/4] Upstream third_party/nedo already present."
+    $curSha = (git -C $ThirdPartyNedo rev-parse HEAD 2>$null).Trim()
+    if ($curSha -ne $NedoUpstreamCommit) {
+        Write-Host "[1/4] Updating upstream third_party/nedo ($($curSha.Substring(0,[Math]::Min(8,$curSha.Length))) -> $($NedoUpstreamCommit.Substring(0,8)))..."
+        git -C $ThirdPartyNedo fetch --depth 1 origin $NedoUpstreamCommit
+        if ($LASTEXITCODE -ne 0) { throw "git fetch zhojyu/nedo ($NedoUpstreamCommit) failed" }
+        git -C $ThirdPartyNedo checkout --force $NedoUpstreamCommit
+        if ($LASTEXITCODE -ne 0) { throw "git checkout zhojyu/nedo ($NedoUpstreamCommit) failed" }
+    } else {
+        Write-Host "[1/4] Upstream third_party/nedo already at pinned commit $($NedoUpstreamCommit.Substring(0,8))."
+    }
 }
 
 # Copy pretrained checkpoints into pack/weights/

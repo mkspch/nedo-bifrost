@@ -19,12 +19,45 @@ std::wstring get_env_w(const wchar_t* name) {
     return buf;
 }
 
-bool read_exact(HANDLE h, void* dst, size_t nbytes) {
+SHORT poll_escape_state() {
+    using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
+    static GetAsyncKeyStateFn fn = []() -> GetAsyncKeyStateFn {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (!u32) u32 = LoadLibraryW(L"user32.dll");
+        return u32 ? reinterpret_cast<GetAsyncKeyStateFn>(GetProcAddress(u32, "GetAsyncKeyState")) : nullptr;
+    }();
+    return fn ? fn(VK_ESCAPE) : 0;
+}
+
+bool read_exact_interruptible(HANDLE h, void* dst, size_t nbytes, bool& aborted_out) {
+    aborted_out = false;
     auto* p = static_cast<uint8_t*>(dst);
     size_t got_total = 0;
+    ULONGLONG wait_start = GetTickCount64();
+    // Clear any stale latched bit (0x0001) from before this frame started
+    (void)poll_escape_state();
     while (got_total < nbytes) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+            return false;
+        }
+        if (avail == 0) {
+            ULONGLONG now = GetTickCount64();
+            // Bit 0x8000 = currently held, bit 0x0001 = tapped since last poll (matches Bifrost's Esc cancel!)
+            if ((poll_escape_state() & 0x8001) != 0) {
+                aborted_out = true;
+                return false;
+            }
+            if (now - wait_start >= 30000) {
+                aborted_out = true;
+                return false;
+            }
+            Sleep(1);
+            continue;
+        }
+        DWORD to_read = static_cast<DWORD>(std::min<size_t>(nbytes - got_total, avail));
         DWORD got = 0;
-        if (!ReadFile(h, p + got_total, static_cast<DWORD>(nbytes - got_total), &got, nullptr) || got == 0) {
+        if (!ReadFile(h, p + got_total, to_read, &got, nullptr) || got == 0) {
             return false;
         }
         got_total += got;
@@ -256,10 +289,21 @@ bool IpcClient::send_and_recv(const RequestHeader& req, ResponseHeader& resp, st
         err_out = "Pipe write failed";
         return false;
     }
-    if (!read_exact(pipe_, &resp, sizeof(resp))) {
+    bool aborted = false;
+    if (!read_exact_interruptible(pipe_, &resp, sizeof(resp), aborted)) {
         CloseHandle(pipe_);
         pipe_ = INVALID_HANDLE_VALUE;
-        err_out = "Pipe read failed";
+        if (aborted) {
+            if (has_worker_proc_) {
+                TerminateProcess(worker_proc_.hProcess, 1);
+                CloseHandle(worker_proc_.hProcess);
+                CloseHandle(worker_proc_.hThread);
+                has_worker_proc_ = false;
+            }
+            err_out = "Simulation step aborted (Escape held or 60s timeout); worker restarted cleanly";
+        } else {
+            err_out = "Pipe read failed";
+        }
         return false;
     }
     if (resp.magic != kProtocolMagic || resp.version != kProtocolVersion) {

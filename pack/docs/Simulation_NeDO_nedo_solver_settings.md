@@ -123,6 +123,26 @@ Captures the GPU solver step into a CUDA Graph for minimal CPU launch overhead (
 
 Caches simulated frames in RAM inside the solver session so scrubbing backward or replaying already-computed frames is instant (default `true`). Automatically invalidates when input geometry or parameters change.
 
+### `use_tf32`
+
+Enables TensorFloat-32 (`TF32`) acceleration for PyTorch matrix multiplications on RTX 30/40/50 GPUs (default `true`). Provides faster neural optimizer steps while keeping all physics positions and forces in full FP32. Disable when strict bit-for-bit FP32 reproducibility is required.
+
+### `use_torch_compile`
+
+Optionally compiles the NeDO neural optimizer MLP with `torch.compile(mode="reduce-overhead")` (default `false`). Adds a one-time warmup compile delay on the first frame; falls back cleanly to eager mode if Triton/Inductor is unavailable.
+
+### `deterministic_mode`
+
+Enforces deterministic PyTorch/CUDA algorithms and fixed random seeds (`default: false`). Useful for reproducible render-farm caches; disables TF32 and may slightly reduce frame rate.
+
+### `collision_search_mode`
+
+Selects the broadphase collision acceleration structure used by the GPU solver:
+
+- **`Standard (Spatial Hash)`** *(default)*: Classic Warp spatial hash grid. Most general and predictable across all scene types.
+- **`Fast Dense (Meshlet)`**: Triangle-meshlet broadphase tuned for high-resolution garments and dense self-colliding meshes.
+- **`Fast Coherent (BVH8)`**: 8-wide BVH broadphase tuned for spatially coherent rigid/tet clusters and open scenes.
+
 ## Outputs
 
 ### `solver_settings`

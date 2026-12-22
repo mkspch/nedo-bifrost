@@ -52,6 +52,10 @@ Out-of-plane bending stiffness (`edge_ke`). Controls fold sharpness and drape so
 
 Coefficient of friction between the cloth and colliders (and cloth-to-cloth self-contact). `0.0` is frictionless; `0.4 - 0.8` is typical for fabric on skin or floors.
 
+### `damping`
+
+Local air damping applied only to this cloth source (`0.0` to `10.0`, default `0.0`). Added on top of `nedo_solver_settings.damping`, allowing heavy damping on crumpled paper or crushed metal without slowing down other objects in the same solver.
+
 ### `enable_tearing`
 
 Enables dynamic edge-splitting cloth tearing during simulation. When `true`, any cloth edge stretched beyond `tear_stretch` splits the mesh topology live and continues simulating the ripped fabric.
@@ -59,6 +63,22 @@ Enables dynamic edge-splitting cloth tearing during simulation. When `true`, any
 ### `tear_stretch`
 
 Edge stretch ratio (`current_length / rest_length`) above which a cloth edge tears when `enable_tearing` is enabled (default `1.35`, meaning 35% stretch beyond rest length). Lower values (`1.15 - 1.25`) tear easily like paper; higher values (`1.5+`) require heavy impact.
+
+### `enable_plasticity`
+
+Enables GPU elastoplastic permanent deformation (crumpled paper, dented foil, creased leather). When triangle strain exceeds `yield_threshold`, the cloth's rest shape updates in-place on the GPU without breaking CUDA Graph capture. Rewinding to the start frame restores the original undeformed rest shape instantly.
+
+### `yield_threshold`
+
+Minimum strain ratio above which permanent plastic deformation begins (default `0.15`, or 15% strain). Lower values dent or crease easily; higher values stay elastic under light folding.
+
+### `plastic_rate`
+
+Blending rate controlling how quickly excess strain converts into permanent rest-shape deformation per frame (`0.01` to `1.0`, default `0.2`).
+
+### `max_plastic_strain`
+
+Maximum allowed cumulative plastic deformation ratio (`0.05` to `2.0`, default `0.5`). Prevents runaway shrinking or ballooning under extreme impacts.
 
 ### `mass_weights`
 

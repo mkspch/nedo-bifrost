@@ -2,6 +2,40 @@
 
 All notable changes to **NeDO for Maya Bifrost** are documented in this file.
 
+## [1.3.0] (2026-12-19)
+
+### Added
+- **Closed-Cloth Volume, Distance & Internal Strut Constraints:**
+  - **`nedo_pressure_constraint`**: Volume-normalized closed-cloth pressure inside CUDA Graph with animated `pressure_scale`, Maya nCloth-style `pump_rate` inflation/deflation over time, and live pressure force visualization in the `Constraint Tension` diagnostic heatmap.
+  - **`nedo_distance_constraint`**: Arbitrary point-pair distance springs built from proximity (`geometry` fan-in) or Bifrost `strands`, with `rest_scale`, `stiffness`, and `break_distance`.
+  - **`nedo_struts_constraint`**: Automatic interior cross-bracing struts (`strut_count`, `stiffness`, `max_distance`, `break_distance`) for plush or pillow-like closed cloth, rendered as live diagnostic strands when `Constraint Tension` is enabled.
+- **GPU Elastoplasticity (`make_nedo_cloth` & `make_nedo_tet` → `Plasticity`):**
+  - Added `enable_plasticity`, `yield_threshold`, `plastic_rate`, and `max_plastic_strain` with in-place Warp GPU kernels updating tetrahedral rest shape, cloth in-plane rest strain, and shell crease hinge springs with zero CUDA Graph rebuilds.
+- **Hair, Cables & Ropes (`make_nedo_strand` + `simulate_nedo.strand_geo`):**
+  - Simulate native Bifrost `strands` as 3D `Ribbon Strip` or `Cable Tube` meshes with configurable `ribbon_width`, automatic animated root pinning (`pin_roots`), full Bifrost influence support, and 3D simulated profile visualization in `diagnostic_geo`.
+- **Per-Source Local Damping (`make_nedo_cloth`, `make_nedo_tet`, `make_nedo_strand`):**
+  - Added a local `damping` slider on every source node, injected into the GPU drag buffer inside CUDA Graph so individual objects can settle cleanly without slowing down the rest of the scene.
+- **Maya Interactive Grab Brush (`NeDO → Interactive Grab Brush...`):**
+  - Real-time 3D ray-projected viewport grab/push brush streaming impulses over Windows shared memory with zero CUDA Graph rebuilds, a 3D viewport brush ring, `Shift+Drag` radius control, and `Ctrl+Drag` strength control.
+- **Live-State `modulate_influence` Support (`simulate_nedo`):**
+  - Added a lightweight C++ previous-frame state cache (`nedo_prepare_influence_sources`) and switched `simulate_nedo` to single-pass live `apply_fields` evaluation using each source's live deformed `point_position` and `point_velocity` (converted to m/s). `modulate_influence` (e.g. `property = "point_velocity"` or world-space field masks) now responds live to the simulation with zero CUDA Graph rebuilds and zero overhead when no influences are connected.
+  - Upgraded `scenes/02_flag_wind_component_tag.ma` with stronger directional wind, rolling turbulence waves, and a high-frequency trailing-edge flutter modulated by live `point_velocity` via `modulate_influence`.
+- **Performance & Solver Controls (`nedo_solver_settings` → `Performance`):**
+  - Exposed `use_tf32`, `use_torch_compile`, `deterministic_mode`, and `collision_search_mode` (`Standard (Spatial Hash)`, `Fast Dense (Meshlet)`, `Fast Coherent (BVH8)`).
+  - Updated and pinned upstream `zhojyu/nedo` to commit `7fdfb8c0` in `scripts/setup_portable_runtime.ps1` for reproducible installs, wiring upstream's new two-stage GPU `counting` collision backend into `Fast Dense (Meshlet)` and `Fast Coherent (BVH8)`.
+- **Four New Demo Scenes:**
+  - `scenes/18_pressure_balloon_and_struts.ma`: Inflatable pressure balloon (`pump_rate`) + internal-strut squishy ball.
+  - `scenes/19_elastoplastic_dent_crumple.ma`: Hydraulic press crushing an aluminum soda can + shrinking sphere crumpling a paper sheet into a ball.
+  - `scenes/20_strands_hair_and_cables.ma`: Bifrost strands (`make_nedo_strand`) with root pinning and 3D profile diagnostics.
+  - `scenes/21_interactive_sofa_grab.ma`: Interactive living-room sofa collider with a throw blanket, a pressurized down pillow (`nedo_pressure_constraint`), and a strut-stuffed foam pillow (`nedo_struts_constraint`) for real-time viewport grabbing and draping.
+
+### Fixed
+- **Collider `start_frame` / `use_end_frame` Sweep Bug:** Snapped collider interpolation on activation/deactivation park teleports in `session.py` so deactivating a collider mid-simulation never sweeps through geometry.
+- **Self-Collision Friction Override:** Fixed `override_self_collision_friction = false` so cloth-on-cloth friction falls back to each source node's own `friction` value.
+- **IPC `Esc` Interrupt Failsafe:** Replaced blocking named-pipe reads in `nedo_ipc_client.cpp` with interruptible polling so pressing `Esc` can abort a stalled worker step.
+
+---
+
 ## [1.2.0] (2026-12-16)
 
 ### Added

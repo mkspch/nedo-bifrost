@@ -12,7 +12,7 @@
     "operators": [
         {
             "name": "Simulation::NeDO::Internal::nedo_solve_step",
-            "msMangle": "?nedo_solve_step@Internal@NeDO@Simulation@@YAXAEBV?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@00AEBVObject@Bifrost@@MMAEAV?$MutablePtr@V?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@@5@22@Z",
+            "msMangle": "?nedo_solve_step@Internal@NeDO@Simulation@@YAXAEBV?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@00AEBVObject@Bifrost@@MMAEAV?$MutablePtr@V?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@@5@222@Z",
             "metadata": [
                 {
                     "metaName": "internal",
@@ -73,6 +73,12 @@
                 },
                 {
                     "portName": "diagnostic_geo",
+                    "portDirection": "output",
+                    "portType": "array<Object>",
+                    "portConvention": "byReferenceToMutablePtr"
+                },
+                {
+                    "portName": "strand_geo",
                     "portDirection": "output",
                     "portType": "array<Object>",
                     "portConvention": "byReferenceToMutablePtr"
@@ -153,6 +159,50 @@
                     "portName": "tet_indices",
                     "portDirection": "output",
                     "portType": "array<int>",
+                    "portConvention": "byReferenceToMutablePtr"
+                }
+            ]
+        },
+        {
+            "name": "Simulation::NeDO::Internal::nedo_prepare_influence_sources",
+            "msMangle": "?nedo_prepare_influence_sources@Internal@NeDO@Simulation@@YAXAEBV?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@0MAEBVObject@Bifrost@@AEAV?$MutablePtr@V?$Array@V?$Ptr@VObject@Bifrost@@@Amino@@@Amino@@@5@@Z",
+            "metadata": [
+                {
+                    "metaName": "internal",
+                    "metaType": "string",
+                    "metaValue": "true"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "sources",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "influences",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1f",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "settings",
+                    "portDirection": "input",
+                    "portType": "Object",
+                    "portConvention": "byValue"
+                },
+                {
+                    "portName": "out_sources",
+                    "portDirection": "output",
+                    "portType": "array<Object>",
                     "portConvention": "byReferenceToMutablePtr"
                 }
             ]

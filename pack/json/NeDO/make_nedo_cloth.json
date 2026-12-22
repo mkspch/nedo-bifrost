@@ -26,7 +26,7 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stretch_stiffness\"\n                    },\n                    {\n                        \"port\": \"area_stiffness\"\n                    },\n                    {\n                        \"port\": \"bend_stiffness\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Tearing\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_tearing\"\n                    },\n                    {\n                        \"port\": \"tear_mode\"\n                    },\n                    {\n                        \"port\": \"tear_stretch\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stretch_weights\"\n                    },\n                    {\n                        \"port\": \"bend_weights\"\n                    },\n                    {\n                        \"port\": \"tear_weights\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    }\n                ],\n                \"unique_id\": 5\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stretch_stiffness\"\n                    },\n                    {\n                        \"port\": \"area_stiffness\"\n                    },\n                    {\n                        \"port\": \"bend_stiffness\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    },\n                    {\n                        \"port\": \"damping\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Tearing\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_tearing\"\n                    },\n                    {\n                        \"port\": \"tear_mode\"\n                    },\n                    {\n                        \"port\": \"tear_stretch\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Plasticity\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_plasticity\"\n                    },\n                    {\n                        \"port\": \"yield_threshold\"\n                    },\n                    {\n                        \"port\": \"plastic_rate\"\n                    },\n                    {\n                        \"port\": \"max_plastic_strain\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stretch_weights\"\n                    },\n                    {\n                        \"port\": \"bend_weights\"\n                    },\n                    {\n                        \"port\": \"tear_weights\"\n                    }\n                ],\n                \"unique_id\": 5\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    }\n                ],\n                \"unique_id\": 6\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
@@ -156,6 +156,24 @@
                     ]
                 },
                 {
+                    "portName": "damping",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        }
+                    ]
+                },
+                {
                     "portName": "enable_tearing",
                     "portDirection": "input",
                     "portType": "bool",
@@ -194,6 +212,66 @@
                             "metaName": "UiSoftMax",
                             "metaType": "string",
                             "metaValue": "3.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "enable_plasticity",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
+                },
+                {
+                    "portName": "yield_threshold",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.15f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "plastic_rate",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.2f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "max_plastic_strain",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.5f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.05"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "2.0"
                         }
                     ]
                 },
@@ -307,6 +385,26 @@
                     "nodeType": "Core::Object::set_property"
                 },
                 {
+                    "nodeName": "sp_18",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_19",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_20",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_21",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_22",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
                     "nodeName": "pack_arr",
                     "nodeType": "Core::Array::build_array",
                     "multiInPortNames": [
@@ -392,7 +490,7 @@
                     "target": "sp_10.object"
                 },
                 {
-                    "source": ".enable_tearing",
+                    "source": ".damping",
                     "target": "sp_10.value"
                 },
                 {
@@ -400,7 +498,7 @@
                     "target": "sp_11.object"
                 },
                 {
-                    "source": ".tear_stretch",
+                    "source": ".enable_tearing",
                     "target": "sp_11.value"
                 },
                 {
@@ -408,7 +506,7 @@
                     "target": "sp_12.object"
                 },
                 {
-                    "source": ".mass_weights",
+                    "source": ".tear_mode",
                     "target": "sp_12.value"
                 },
                 {
@@ -416,7 +514,7 @@
                     "target": "sp_13.object"
                 },
                 {
-                    "source": ".stretch_weights",
+                    "source": ".tear_stretch",
                     "target": "sp_13.value"
                 },
                 {
@@ -424,7 +522,7 @@
                     "target": "sp_14.object"
                 },
                 {
-                    "source": ".bend_weights",
+                    "source": ".enable_plasticity",
                     "target": "sp_14.value"
                 },
                 {
@@ -432,7 +530,7 @@
                     "target": "sp_15.object"
                 },
                 {
-                    "source": ".tear_weights",
+                    "source": ".yield_threshold",
                     "target": "sp_15.value"
                 },
                 {
@@ -440,7 +538,7 @@
                     "target": "sp_16.object"
                 },
                 {
-                    "source": ".rest_positions",
+                    "source": ".plastic_rate",
                     "target": "sp_16.value"
                 },
                 {
@@ -448,11 +546,51 @@
                     "target": "sp_17.object"
                 },
                 {
-                    "source": ".tear_mode",
+                    "source": ".max_plastic_strain",
                     "target": "sp_17.value"
                 },
                 {
                     "source": "sp_17.out_object",
+                    "target": "sp_18.object"
+                },
+                {
+                    "source": ".mass_weights",
+                    "target": "sp_18.value"
+                },
+                {
+                    "source": "sp_18.out_object",
+                    "target": "sp_19.object"
+                },
+                {
+                    "source": ".stretch_weights",
+                    "target": "sp_19.value"
+                },
+                {
+                    "source": "sp_19.out_object",
+                    "target": "sp_20.object"
+                },
+                {
+                    "source": ".bend_weights",
+                    "target": "sp_20.value"
+                },
+                {
+                    "source": "sp_20.out_object",
+                    "target": "sp_21.object"
+                },
+                {
+                    "source": ".tear_weights",
+                    "target": "sp_21.value"
+                },
+                {
+                    "source": "sp_21.out_object",
+                    "target": "sp_22.object"
+                },
+                {
+                    "source": ".rest_positions",
+                    "target": "sp_22.value"
+                },
+                {
+                    "source": "sp_22.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -519,42 +657,67 @@
                 {
                     "valueName": "sp_10.key",
                     "valueType": "string",
-                    "value": "enable_tearing"
+                    "value": "damping"
                 },
                 {
                     "valueName": "sp_11.key",
                     "valueType": "string",
-                    "value": "tear_stretch"
+                    "value": "enable_tearing"
                 },
                 {
                     "valueName": "sp_12.key",
                     "valueType": "string",
-                    "value": "mass_weights"
+                    "value": "tear_mode"
                 },
                 {
                     "valueName": "sp_13.key",
                     "valueType": "string",
-                    "value": "stretch_weights"
+                    "value": "tear_stretch"
                 },
                 {
                     "valueName": "sp_14.key",
                     "valueType": "string",
-                    "value": "bend_weights"
+                    "value": "enable_plasticity"
                 },
                 {
                     "valueName": "sp_15.key",
                     "valueType": "string",
-                    "value": "tear_weights"
+                    "value": "yield_threshold"
                 },
                 {
                     "valueName": "sp_16.key",
                     "valueType": "string",
-                    "value": "rest_positions"
+                    "value": "plastic_rate"
                 },
                 {
                     "valueName": "sp_17.key",
                     "valueType": "string",
-                    "value": "tear_mode"
+                    "value": "max_plastic_strain"
+                },
+                {
+                    "valueName": "sp_18.key",
+                    "valueType": "string",
+                    "value": "mass_weights"
+                },
+                {
+                    "valueName": "sp_19.key",
+                    "valueType": "string",
+                    "value": "stretch_weights"
+                },
+                {
+                    "valueName": "sp_20.key",
+                    "valueType": "string",
+                    "value": "bend_weights"
+                },
+                {
+                    "valueName": "sp_21.key",
+                    "valueType": "string",
+                    "value": "tear_weights"
+                },
+                {
+                    "valueName": "sp_22.key",
+                    "valueType": "string",
+                    "value": "rest_positions"
                 }
             ]
         }

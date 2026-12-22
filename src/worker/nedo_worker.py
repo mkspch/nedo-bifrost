@@ -38,6 +38,7 @@ CMD_RESET_SESSION = 4
 CMD_DESTROY_SESSION = 5
 CMD_SHUTDOWN = 6
 CMD_TETRAHEDRALIZE = 7
+CMD_SET_IMPULSE = 8
 
 STATUS_OK = 0
 STATUS_ERR_GENERIC = 1
@@ -137,6 +138,7 @@ class WorkerServer:
     def __init__(self, pipe_name: str, shm_name: str, parent_pid: int | None = None):
         self.pipe_name = pipe_name
         self.shm_name = shm_name
+        self.parent_pid = parent_pid
         self.parent_handle = (
             kernel32.OpenProcess(SYNCHRONIZE, False, parent_pid) if parent_pid else None
         )
@@ -145,6 +147,38 @@ class WorkerServer:
         self.sessions: dict[int, SimulationSession] = {}
         self._shm_mmap: mmap.mmap | None = None
         self._shm_size: int = 0
+        self._impulse_shm: mmap.mmap | None = None
+        self._impulse_tag: str = f"Local\\nedo_bifrost_impulse_{parent_pid}" if parent_pid else ""
+
+    def _poll_impulse_mailbox(self, sess: SimulationSession) -> None:
+        """Read lock-free 64-byte Maya interactive brush mailbox if active."""
+        if not self._impulse_tag:
+            return
+        if self._impulse_shm is None:
+            try:
+                self._impulse_shm = mmap.mmap(-1, 64, tagname=self._impulse_tag, access=mmap.ACCESS_WRITE)
+            except Exception:
+                return
+        try:
+            raw = bytes(self._impulse_shm[:44])
+            active_i, rox, roy, roz, rdx, rdy, rdz, fx, fy, fz, rad_cm = struct.unpack("<Iffffffffff", raw)
+            if active_i == 1 and rad_cm > 0.0:
+                sc = sess.scene_scale
+                imp = {
+                    "active": True,
+                    "ray_origin_m": [rox * sc, roy * sc, roz * sc],
+                    "ray_dir": [rdx, rdy, rdz],
+                    "force_m_s2": [fx * sc, fy * sc, fz * sc],
+                    "radius_m": rad_cm * sc,
+                }
+                for dom in sess._active_domains():
+                    dom.interactive_impulse = imp
+            elif active_i == 0:
+                for dom in sess._active_domains():
+                    if dom.interactive_impulse is not None:
+                        dom.interactive_impulse["active"] = False
+        except Exception:
+            pass
 
     def _ensure_shm(self, size: int) -> mmap.mmap:
         if self._shm_mmap is not None and self._shm_size == size:
@@ -199,6 +233,7 @@ class WorkerServer:
                 sess = self.sessions.get(sess_id)
                 if sess is None:
                     return struct.pack(RESP_FMT, MAGIC, VERSION, STATUS_ERR_NO_SESS, 0, 0, 0, 0, 0.0, 0), False
+                self._poll_impulse_mailbox(sess)
                 arrays = _unpack_arrays(memoryview(shm), bin_off, meta.get("arrays", [])) if shm else {}
                 pos, vel, faces_out, c_counts, cf_counts, ms, hit = sess.step_frame(
                     frame=int(meta.get("frame", 1)),
@@ -336,6 +371,24 @@ class WorkerServer:
                     RESP_FMT, MAGIC, VERSION, STATUS_OK, 0,
                     len(out_json), out_bin_off, out_bin_size, float(ms), 0,
                 ), False
+
+            if cmd == CMD_SET_IMPULSE:
+                # Fire-and-forget live interactive grab brush impulse update
+                active = bool(meta.get("active", False))
+                pos_cm = meta.get("pos_cm", [0.0, 0.0, 0.0])
+                force_cm = meta.get("force_cm", [0.0, 0.0, 0.0])
+                radius_cm = float(meta.get("radius_cm", 25.0))
+                for s in self.sessions.values():
+                    sc = s.scene_scale
+                    imp = {
+                        "active": active,
+                        "pos_m": [float(v) * sc for v in pos_cm],
+                        "force_m_s2": [float(v) * sc for v in force_cm],
+                        "radius_m": radius_cm * sc,
+                    }
+                    for dom in s._active_domains():
+                        dom.interactive_impulse = imp
+                return struct.pack(RESP_FMT, MAGIC, VERSION, STATUS_OK, 0, 0, 0, 0, 0.0, 0), False
 
             return struct.pack(RESP_FMT, MAGIC, VERSION, STATUS_ERR_BAD_DATA, 0, 0, 0, 0, 0.0, 0), False
 

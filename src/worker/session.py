@@ -34,8 +34,19 @@ from nedo.nn.network import LearnedOptimizer
 from nedo.state import Control, State
 
 from .body_query import make_body_query
-from .constraints import BreakableStitchEnergy, CompiledConstraints, compile_constraints, compute_attachment_targets
+from .collision_backends import apply_collision_search_mode
+from .constraints import (
+    BreakableStitchEnergy,
+    CompiledConstraints,
+    ExtendedConstraintEnergy,
+    build_distance_pairs_from_proximity,
+    build_internal_struts,
+    compile_constraints,
+    compute_attachment_targets,
+    compute_closed_mesh_volume,
+)
 from .influences import BifrostNeDOSolver
+from .plasticity import PlasticityState, build_plasticity_state, reset_plasticity, step_plasticity
 from .tearing import (
     build_hinge_face_map,
     build_presplit_tear_mesh,
@@ -52,10 +63,10 @@ class NetworkCache:
         self.device = device
         self._cache: dict[str, LearnedOptimizer] = {}
 
-    def get(self, weights_path: str | Path) -> LearnedOptimizer:
-        key = str(Path(weights_path).resolve())
+    def get(self, weights_path: str | Path, use_compile: bool = False) -> LearnedOptimizer:
+        key = f"{Path(weights_path).resolve()}::compile={int(use_compile)}"
         if key not in self._cache:
-            ckpt = load_checkpoint(key)
+            ckpt = load_checkpoint(str(Path(weights_path).resolve()))
             net_cfg = NetworkConfig(**ckpt["config"]["network"])
             net = LearnedOptimizer(
                 width=net_cfg.width,
@@ -66,6 +77,11 @@ class NetworkCache:
             net.to(self.device).eval()
             for p in net.parameters():
                 p.requires_grad_(False)
+            if use_compile and hasattr(torch, "compile"):
+                try:
+                    net = torch.compile(net, mode="reduce-overhead")
+                except Exception as exc:
+                    print(f"[NeDO] torch.compile unavailable on this system ({exc}); using eager mode.", flush=True)
             self._cache[key] = net
         return self._cache[key]
 
@@ -132,6 +148,10 @@ class SubSolverState:
     tet_surface_faces_np: np.ndarray | None = None
     tet_out_counts: list[int] = field(default_factory=list)
     tet_surface_face_counts: list[int] = field(default_factory=list)
+    # v1.3.0: GPU Warp elastoplasticity state (in-place, 0 CUDA Graph recaptures)
+    plasticity: PlasticityState | None = None
+    # v1.3.0: Optional interactive Maya grab brush impulse (pos_m, force_m_s2, radius_m, active)
+    interactive_impulse: dict[str, Any] | None = None
 
 
 @dataclass
@@ -589,6 +609,7 @@ class SimulationSession:
     def reset(self) -> None:
         for dom in self._active_domains():
             dom.last_attach_targets_m = None
+            reset_plasticity(dom.plasticity, dom.solver.model)
             if isinstance(dom.solver.energy, StitchEnergy):
                 dom.solver.energy.targets = None
             if dom.init_stitch_indices is not None:
@@ -775,6 +796,37 @@ class SimulationSession:
                                     a_segs = torch.stack([p_a[active_a], att_targets[active_a]], dim=1) * inv_s
                                     strand_pts_parts.append(a_segs.reshape(-1, 3).detach().cpu().numpy().astype(np.float32, copy=False))
                                     strand_val_parts.append(f_att[active_a].detach().cpu().numpy().astype(np.float32, copy=False))
+                        # v1.3.0: Emit live 2-point strands for Distance / Internal Strut springs
+                        if isinstance(en, ExtendedConstraintEnergy) and len(en.dist_pairs) > 0:
+                            da = en.dist_pairs[:, 0].long()
+                            db = en.dist_pairs[:, 1].long()
+                            pa_d = pos[da]
+                            pb_d = pos[db]
+                            dist_d = torch.linalg.norm(pb_d - pa_d, dim=-1)
+                            f_d = torch.abs(dist_d - en.dist_rest_lengths) * en.dist_stiffness * en.dist_weights
+                            vals.scatter_add_(0, da, f_d)
+                            vals.scatter_add_(0, db, f_d)
+                            intact_d = (en.dist_weights > 0.0)
+                            if intact_d.any():
+                                d_segs = torch.stack([pa_d[intact_d], pb_d[intact_d]], dim=1) * inv_s
+                                strand_pts_parts.append(d_segs.reshape(-1, 3).detach().cpu().numpy().astype(np.float32, copy=False))
+                                strand_val_parts.append(f_d[intact_d].detach().cpu().numpy().astype(np.float32, copy=False))
+                        # v1.3.0: Add per-vertex Pressure force magnitude into Constraint Tension heatmap
+                        if isinstance(en, ExtendedConstraintEnergy) and en.pressure_entries:
+                            for pe in en.pressure_entries:
+                                pf = pe["faces"].long()
+                                if len(pf) == 0 or pe["stiffness"] <= 0.0:
+                                    continue
+                                p0, p1, p2 = pos[pf[:, 0]], pos[pf[:, 1]], pos[pf[:, 2]]
+                                v_curr = (p0 * torch.cross(p1, p2, dim=-1)).sum() * (1.0 / 6.0)
+                                v_tgt = pe["target_vol_buf"][0]
+                                coeff = torch.abs(pe["eff_stiffness"] * (v_curr - v_tgt)) * (1.0 / 6.0)
+                                f0 = torch.linalg.norm(torch.cross(p1, p2, dim=-1), dim=-1) * coeff
+                                f1 = torch.linalg.norm(torch.cross(p2, p0, dim=-1), dim=-1) * coeff
+                                f2 = torch.linalg.norm(torch.cross(p0, p1, dim=-1), dim=-1) * coeff
+                                vals.scatter_add_(0, pf[:, 0], f0)
+                                vals.scatter_add_(0, pf[:, 1], f1)
+                                vals.scatter_add_(0, pf[:, 2], f2)
                 if dom.tet_surface_gather_idx is not None:
                     vals = vals[dom.tet_surface_gather_idx]
                 parts.append(vals.detach().cpu().numpy().astype(np.float32, copy=False))
@@ -932,6 +984,28 @@ class SimulationSession:
         ext_drag: torch.Tensor | None,
         extra_arrays: dict[str, np.ndarray] | None = None,
     ) -> dict[str, float]:
+        # v1.3.0: Inject live Maya Interactive Grab Brush 3D camera-ray impulse into ext_accel_m (0 CUDA Graph rebuilds!)
+        imp = dom.interactive_impulse
+        if imp and imp.get("active", False):
+            ip_force = torch.tensor(imp["force_m_s2"], dtype=torch.float32, device=self.device)
+            ip_rad = max(float(imp.get("radius_m", 0.25)), 1e-4)
+            if "ray_origin_m" in imp and "ray_dir" in imp:
+                ray_o = torch.tensor(imp["ray_origin_m"], dtype=torch.float32, device=self.device)
+                ray_d = torch.tensor(imp["ray_dir"], dtype=torch.float32, device=self.device)
+                ray_d = ray_d / torch.clamp(torch.linalg.norm(ray_d), min=1e-8)
+                rel = dom.state.positions - ray_o
+                t = torch.clamp((rel * ray_d).sum(dim=-1, keepdim=True), min=0.0)
+                perp_dist = torch.linalg.norm(rel - t * ray_d, dim=-1)
+                falloff = torch.clamp(1.0 - perp_dist / ip_rad, min=0.0)
+            else:
+                ip_pos = torch.tensor(imp["pos_m"], dtype=torch.float32, device=self.device)
+                dists = torch.linalg.norm(dom.state.positions - ip_pos, dim=-1)
+                falloff = torch.clamp(1.0 - dists / ip_rad, min=0.0)
+            falloff = falloff * falloff
+            if falloff.any():
+                brush_acc = falloff.unsqueeze(-1) * ip_force.unsqueeze(0)
+                ext_accel_m = brush_acc if ext_accel_m is None else (ext_accel_m + brush_acc)
+
         # Enable/disable custom influence injection (CUDA-graph compatible via fixed GPU buffers)
         has_inf = (
             (ext_accel_m is not None and bool(torch.any(ext_accel_m != 0.0)))
@@ -939,11 +1013,27 @@ class SimulationSession:
         )
         dom.solver.set_influences(ext_accel_m if has_inf else None, ext_drag if has_inf else None)
         self._update_dynamic_constraint_weights(dom, extra_arrays)
+        if isinstance(dom.solver.energy, ExtendedConstraintEnergy) and dom.solver.energy.pressure_entries:
+            elapsed_sec = max(0.0, float(frame - self.start_frame) / max(float(self.fps), 1e-3))
+            live_ps = None
+            live_pr = None
+            if extra_arrays is not None:
+                if "pressure_scales" in extra_arrays and len(extra_arrays["pressure_scales"]) > 0:
+                    live_ps = extra_arrays["pressure_scales"].tolist()
+                if "pressure_pump_rates" in extra_arrays and len(extra_arrays["pressure_pump_rates"]) > 0:
+                    live_pr = extra_arrays["pressure_pump_rates"].tolist()
+            dom.solver.energy.update_pressure_targets(elapsed_sec, live_scales=live_ps, live_rates=live_pr)
         has_breakable = isinstance(dom.solver.energy, BreakableStitchEnergy) and dom.solver.energy.has_breakable
 
         body_start = dom.body_prev_m
         if len(body_start) != len(body_next_m):
             body_start = body_next_m
+        elif len(body_next_m) > 0:
+            # Prevent start_frame / end_frame park-teleport (-10000 units) from sweeping through simulated geometry
+            jump_y = torch.abs(body_next_m[:, 1] - body_start[:, 1])
+            teleported = jump_y > (5000.0 * self.scene_scale)
+            if teleported.any():
+                body_start = torch.where(teleported.unsqueeze(-1), body_next_m, body_start)
 
         custom_start = dom.custom_attach_prev_m
         if len(custom_start) != len(custom_attach_next_m):
@@ -1032,9 +1122,13 @@ class SimulationSession:
         if self.has_deferred_sources:
             self._apply_sleeping_park(dom, frame)
 
-        # Check breakable stitch/glue thresholds after step (for non-breakable no-op)
+        # Check breakable stitch/glue/distance thresholds after step (for non-breakable no-op)
         if not has_breakable and isinstance(dom.solver.energy, BreakableStitchEnergy):
             dom.solver.energy.update_broken(dom.state.positions)
+
+        # v1.3.0: Update in-place GPU elastoplastic rest state (0 CUDA Graph recaptures)
+        if dom.plasticity is not None:
+            step_plasticity(dom.plasticity, dom.solver.model, dom.state.positions)
 
         # Check cloth tearing once per animation frame (cloth or hybrid domain, independent per-source modes)
         if dom.enable_tearing and dom.kind in ("cloth", "hybrid") and dom.curr_faces_np is not None:
@@ -1202,8 +1296,17 @@ class SimulationSession:
                 )
             return pos, vel, faces, c_cnt, cf_cnt, (time.perf_counter() - t0) * 1000.0, False
 
+        # Bypass & invalidate RAM frame cache whenever the Interactive Grab Brush is actively pulling/pushing
+        brush_active = any(
+            (d.interactive_impulse is not None and d.interactive_impulse.get("active", False))
+            for d in self._active_domains()
+        )
+        if brush_active and self.frame_cache:
+            for fk in [k for k in list(self.frame_cache.keys()) if k >= frame]:
+                self.frame_cache.pop(fk, None)
+
         # Cache hit for scrubbing (recompute diag_v live if paused on last_frame and mode changed)
-        if self.enable_memory_cache and frame in self.frame_cache:
+        if self.enable_memory_cache and not brush_active and frame in self.frame_cache:
             pos, vel, faces, tf, c_cnt, cf_cnt, tc, tfc, cached_diag, cached_sp, cached_sv, cached_mode = self.frame_cache[frame]
             self.last_tet_faces = tf
             self.last_tet_counts = list(tc)
@@ -1380,7 +1483,8 @@ def build_session(
         ]
         default_w = next((p for p in candidates if p.exists()), candidates[0])
         weights_path = str(default_w)
-    network = net_cache.get(weights_path)
+    use_compile = bool(settings.get("use_torch_compile", False))
+    network = net_cache.get(weights_path, use_compile=use_compile)
 
     physics_cfg = PhysicsConfig(
         dt=dt,
@@ -1392,6 +1496,17 @@ def build_session(
         cloth_contact_stiffness=float(settings.get("cloth_contact_stiffness", 1000.0)),
         friction_eps=float(settings.get("friction_eps", 0.01)),
     )
+    # v1.3.0: Performance & reproducibility flags
+    use_tf32 = bool(settings.get("use_tf32", True))
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = use_tf32
+        torch.backends.cudnn.allow_tf32 = use_tf32
+    deterministic = bool(settings.get("deterministic_mode", False))
+    try:
+        torch.use_deterministic_algorithms(deterministic, warn_only=True)
+    except Exception:
+        pass
+
     solver_cfg = SolverConfig(
         iterations=int(settings.get("iterations", 30)),
         cuda_graph=bool(settings.get("enable_cuda_graph", True)),
@@ -1401,6 +1516,9 @@ def build_session(
         rest_exclusion_radius=float(settings.get("rest_exclusion_radius", 0.0)),
         reuse_contacts=True,
         initialization=str(settings.get("initialization", "adaptive")),
+    )
+    solver_cfg = apply_collision_search_mode(
+        solver_cfg, str(settings.get("collision_search_mode", "Standard (Spatial Hash)"))
     )
 
     override_sc_fric = bool(settings.get("override_self_collision_friction", False))
@@ -2106,6 +2224,104 @@ def _build_hybrid_domain(
             dt=float(solver.model.config.dt),
         )
 
+    # v1.3.0: Attach Pressure, Distance & Internal Struts energies on cloth domain
+    ext_dist_pairs, ext_dist_rests, ext_dist_stiff, ext_dist_brk = [], [], [], []
+    ext_pressure_entries = []
+    for ci, c in enumerate(constraints_meta):
+        if c.get("domain", "cloth") != "cloth" or not c.get("enable", True):
+            continue
+        ct = c.get("type", "")
+        si = int(c.get("source_index", 0))
+        if ct == "pressure" and 0 <= si < len(c_face_list):
+            f_arr = c_face_list[si].astype(np.int64)
+            v0 = compute_closed_mesh_volume(c_pos_np, f_arr)
+            p_scale = float(c.get("pressure_scale", 1.0))
+            ext_pressure_entries.append({
+                "faces": torch.as_tensor(f_arr, dtype=torch.long, device=device),
+                "signed_rest_vol": v0,
+                "rest_vol": abs(v0),
+                "pressure_scale": p_scale,
+                "pump_rate": float(c.get("pump_rate", 0.0)),
+                "target_vol": v0 * p_scale,
+                "stiffness": float(c.get("stiffness", 15.0)),
+            })
+        elif ct == "struts" and 0 <= si < len(c_face_list):
+            f_local = c_face_list[si].astype(np.int64) - c_offsets[si]
+            sp, sr = build_internal_struts(
+                c_pos_list[si],
+                f_local,
+                v_offset=c_offsets[si],
+                strut_count=int(c.get("strut_count", 256)),
+                max_distance=float(c.get("max_distance", 0.0)) * scene_scale,
+                rest_scale=float(c.get("rest_scale", 1.0)),
+            )
+            if len(sp) > 0:
+                ext_dist_pairs.append(sp)
+                ext_dist_rests.append(sr)
+                ext_dist_stiff.append(np.full(len(sp), float(c.get("stiffness", 500.0)), dtype=np.float32))
+                ext_dist_brk.append(np.zeros(len(sp), dtype=np.float32))
+        elif ct == "distance":
+            st_pts = arrays.get(f"constraint_{ci}_strand_positions")
+            if st_pts is not None and len(st_pts) >= 2:
+                from scipy.spatial import cKDTree
+                st_m = st_pts.astype(np.float32) * scene_scale
+                tree = cKDTree(c_pos_np)
+                _, nn = tree.query(st_m)
+                n_seg = len(nn) // 2
+                pa = nn[0::2][:n_seg]
+                pb = nn[1::2][:n_seg]
+                dp = np.stack([pa, pb], axis=-1).astype(np.int64)
+                dr = np.linalg.norm(c_pos_np[pb] - c_pos_np[pa], axis=-1).astype(np.float32) * float(c.get("rest_scale", 1.0))
+                ext_dist_pairs.append(dp)
+                ext_dist_rests.append(dr)
+                ext_dist_stiff.append(np.full(len(dp), float(c.get("stiffness", 1000.0)), dtype=np.float32))
+                ext_dist_brk.append(np.full(len(dp), float(c.get("break_distance", 0.0)) * scene_scale, dtype=np.float32))
+            else:
+                sel_idx = arrays.get(f"constraint_{ci}_indices")
+                chosen = sorted({int(x) for x in sel_idx.ravel() if 0 <= int(x) < len(c_pos_list)}) if (sel_idx is not None and len(sel_idx) > 0) else list(range(len(c_pos_list)))
+                if len(chosen) >= 2:
+                    dp, dr = build_distance_pairs_from_proximity(
+                        [c_pos_list[k] for k in chosen],
+                        [c_offsets[k] for k in chosen],
+                        [c_face_list[k] for k in chosen],
+                        max_distance=float(c.get("max_distance", 2.0)) * scene_scale,
+                        rest_scale=float(c.get("rest_scale", 1.0)),
+                    )
+                    if len(dp) > 0:
+                        ext_dist_pairs.append(dp)
+                        ext_dist_rests.append(dr)
+                        ext_dist_stiff.append(np.full(len(dp), float(c.get("stiffness", 1000.0)), dtype=np.float32))
+                        ext_dist_brk.append(np.full(len(dp), float(c.get("break_distance", 0.0)) * scene_scale, dtype=np.float32))
+    if ext_dist_pairs or ext_pressure_entries:
+        dp_t = torch.as_tensor(np.concatenate(ext_dist_pairs, axis=0), dtype=torch.long, device=device) if ext_dist_pairs else None
+        dr_t = torch.as_tensor(np.concatenate(ext_dist_rests, axis=0), dtype=torch.float32, device=device) if ext_dist_rests else None
+        ds_t = torch.as_tensor(np.concatenate(ext_dist_stiff, axis=0), dtype=torch.float32, device=device) if ext_dist_stiff else None
+        db_t = torch.as_tensor(np.concatenate(ext_dist_brk, axis=0), dtype=torch.float32, device=device) if ext_dist_brk else None
+        base_en = solver.energy.base if isinstance(solver.energy, StitchEnergy) else solver.energy
+        solver.energy = ExtendedConstraintEnergy(
+            base_en,
+            compiled.stitch_indices,
+            compiled.stitch_ratios,
+            compiled.stitch_stiffness,
+            compiled.attachment_ids,
+            compiled.attachment_stiffness,
+            break_distances=compiled.stitch_break_distances,
+            active_weights=compiled.initial_stitch_weights,
+            attachment_weights=compiled.initial_attachment_weights,
+            attachment_damping=compiled.attachment_damping,
+            vertex_mass=solver.model.vertex_mass,
+            dt=float(solver.model.config.dt),
+            dist_pairs=dp_t,
+            dist_rest_lengths=dr_t,
+            dist_stiffness=ds_t,
+            dist_break_distances=db_t,
+            pressure_entries=ext_pressure_entries,
+        )
+
+    hybrid_plasticity = build_plasticity_state(
+        solver.model, cloth_sources_meta, [len(f) for f in c_face_list], tet_sources_meta, [len(t) for t in t_tet_list], device
+    )
+
     cloth_face_counts = [len(f) for f in c_face_list]
     tb = _build_cloth_tearing_buffers(
         cloth_sources_meta, c_face_list, c_faces_np, c_rest_t, solver,
@@ -2185,6 +2401,7 @@ def _build_hybrid_domain(
         body_faces_t=body_faces_t,
         source_start_frames=source_start_frames,
         base_pinned_mask=merged_pinned.clone(),
+        plasticity=hybrid_plasticity,
     )
 
 
@@ -2302,6 +2519,131 @@ def _build_cloth_domain(
             dt=float(solver.model.config.dt),
         )
 
+    # v1.3.0: Attach Pressure, Distance & Internal Struts energies on cloth domain
+    ext_dist_pairs, ext_dist_rests, ext_dist_stiff, ext_dist_brk = [], [], [], []
+    ext_pressure_entries = []
+    for ci, c in enumerate(constraints_meta):
+        if c.get("domain", "cloth") != "cloth" or not c.get("enable", True):
+            continue
+        ct = c.get("type", "")
+        si = int(c.get("source_index", 0))
+        if ct == "pressure" and 0 <= si < len(face_list):
+            f_arr = face_list[si].astype(np.int64)
+            v0 = compute_closed_mesh_volume(pos_np, f_arr)
+            p_scale = float(c.get("pressure_scale", 1.0))
+            ext_pressure_entries.append({
+                "faces": torch.as_tensor(f_arr, dtype=torch.long, device=device),
+                "signed_rest_vol": v0,
+                "rest_vol": abs(v0),
+                "pressure_scale": p_scale,
+                "pump_rate": float(c.get("pump_rate", 0.0)),
+                "target_vol": v0 * p_scale,
+                "stiffness": float(c.get("stiffness", 15.0)),
+            })
+        elif ct == "struts" and 0 <= si < len(face_list):
+            f_local = face_list[si].astype(np.int64) - offsets[si]
+            sp, sr = build_internal_struts(
+                pos_list[si], f_local, v_offset=offsets[si],
+                strut_count=int(c.get("strut_count", 256)),
+                max_distance=float(c.get("max_distance", 0.0)) * scene_scale,
+                rest_scale=float(c.get("rest_scale", 1.0)),
+            )
+            if len(sp) > 0:
+                ext_dist_pairs.append(sp)
+                ext_dist_rests.append(sr)
+                ext_dist_stiff.append(np.full(len(sp), float(c.get("stiffness", 500.0)), dtype=np.float32))
+                ext_dist_brk.append(np.zeros(len(sp), dtype=np.float32))
+        elif ct == "distance":
+            st_pts = arrays.get(f"constraint_{ci}_strand_positions")
+            if st_pts is not None and len(st_pts) >= 2:
+                from scipy.spatial import cKDTree
+                st_m = st_pts.astype(np.float32) * scene_scale
+                tree = cKDTree(pos_np)
+                _, nn = tree.query(st_m)
+                n_seg = len(nn) // 2
+                pa, pb = nn[0::2][:n_seg], nn[1::2][:n_seg]
+                dp = np.stack([pa, pb], axis=-1).astype(np.int64)
+                dr = np.linalg.norm(pos_np[pb] - pos_np[pa], axis=-1).astype(np.float32) * float(c.get("rest_scale", 1.0))
+                ext_dist_pairs.append(dp)
+                ext_dist_rests.append(dr)
+                ext_dist_stiff.append(np.full(len(dp), float(c.get("stiffness", 1000.0)), dtype=np.float32))
+                ext_dist_brk.append(np.full(len(dp), float(c.get("break_distance", 0.0)) * scene_scale, dtype=np.float32))
+            else:
+                sel_idx = arrays.get(f"constraint_{ci}_indices")
+                chosen = sorted({int(x) for x in sel_idx.ravel() if 0 <= int(x) < len(pos_list)}) if (sel_idx is not None and len(sel_idx) > 0) else list(range(len(pos_list)))
+                if len(chosen) >= 2:
+                    dp, dr = build_distance_pairs_from_proximity(
+                        [pos_list[k] for k in chosen], [offsets[k] for k in chosen], [face_list[k] for k in chosen],
+                        max_distance=float(c.get("max_distance", 2.0)) * scene_scale,
+                        rest_scale=float(c.get("rest_scale", 1.0)),
+                    )
+                    if len(dp) > 0:
+                        ext_dist_pairs.append(dp)
+                        ext_dist_rests.append(dr)
+                        ext_dist_stiff.append(np.full(len(dp), float(c.get("stiffness", 1000.0)), dtype=np.float32))
+                        ext_dist_brk.append(np.full(len(dp), float(c.get("break_distance", 0.0)) * scene_scale, dtype=np.float32))
+    # v1.3.0: If any cloth source has enable_plasticity=True, inject opposite-hinge rest-distance springs
+    # so bent aluminum & crumpled paper hold their new creased angles rigidly instead of unfolding!
+    plastic_hinge_offset = sum(len(p) for p in ext_dist_pairs)
+    plastic_hinge_count = 0
+    if any(bool(s.get("enable_plasticity", False)) for s in sources_meta) and len(solver.model.bending_indices) > 0:
+        h_idx = solver.model.bending_indices.detach().cpu().numpy()
+        # Map each hinge to its source by vertex offset so only elastoplastic sources get plastic hinge springs
+        src_end_offs = [off + cnt for off, cnt in zip(offsets, vertex_counts)]
+        ph_pairs, ph_rests, ph_stiff = [], [], []
+        bw_zero_mask = np.zeros(len(h_idx), dtype=bool)
+        for hi in range(len(h_idx)):
+            o0, o1 = int(h_idx[hi, 0]), int(h_idx[hi, 1])
+            s_id = 0
+            for si_k, end_v in enumerate(src_end_offs):
+                if o0 < end_v:
+                    s_id = si_k
+                    break
+            if bool(sources_meta[s_id].get("enable_plasticity", False)):
+                d0 = float(np.linalg.norm(pos_np[o1] - pos_np[o0]))
+                if d0 > 1e-6:
+                    ph_pairs.append((o0, o1))
+                    ph_rests.append(d0)
+                    # Scale opposite-hinge stiffness from bend_stiffness (stiff enough for rigid sheet metal under gravity)
+                    bk = float(sources_meta[s_id].get("bend_stiffness", 0.005))
+                    ph_stiff.append(max(15.0, min(350.0, bk * 2500.0)))
+                    bw_zero_mask[hi] = True
+        if ph_pairs:
+            ext_dist_pairs.append(np.asarray(ph_pairs, dtype=np.int64))
+            ext_dist_rests.append(np.asarray(ph_rests, dtype=np.float32))
+            ext_dist_stiff.append(np.asarray(ph_stiff, dtype=np.float32))
+            ext_dist_brk.append(np.zeros(len(ph_pairs), dtype=np.float32))
+            plastic_hinge_count = len(ph_pairs)
+            # Zero flat-rest elastic bending on those hinges so it never fights the plastic crease springs
+            bw_mask_t = torch.as_tensor(bw_zero_mask, dtype=torch.bool, device=device)
+            solver.model.bending_weight[bw_mask_t] = 0.0
+
+    if ext_dist_pairs or ext_pressure_entries:
+        dp_t = torch.as_tensor(np.concatenate(ext_dist_pairs, axis=0), dtype=torch.long, device=device) if ext_dist_pairs else None
+        dr_t = torch.as_tensor(np.concatenate(ext_dist_rests, axis=0), dtype=torch.float32, device=device) if ext_dist_rests else None
+        ds_t = torch.as_tensor(np.concatenate(ext_dist_stiff, axis=0), dtype=torch.float32, device=device) if ext_dist_stiff else None
+        db_t = torch.as_tensor(np.concatenate(ext_dist_brk, axis=0), dtype=torch.float32, device=device) if ext_dist_brk else None
+        base_en = solver.energy.base if isinstance(solver.energy, StitchEnergy) else solver.energy
+        solver.energy = ExtendedConstraintEnergy(
+            base_en, compiled.stitch_indices, compiled.stitch_ratios, compiled.stitch_stiffness,
+            compiled.attachment_ids, compiled.attachment_stiffness,
+            break_distances=compiled.stitch_break_distances, active_weights=compiled.initial_stitch_weights,
+            attachment_weights=compiled.initial_attachment_weights, attachment_damping=compiled.attachment_damping,
+            vertex_mass=solver.model.vertex_mass, dt=float(solver.model.config.dt),
+            dist_pairs=dp_t, dist_rest_lengths=dr_t, dist_stiffness=ds_t, dist_break_distances=db_t,
+            pressure_entries=ext_pressure_entries,
+        )
+
+    cloth_plasticity = build_plasticity_state(
+        solver.model, sources_meta, [len(f) for f in face_list], None, None, device
+    )
+    if cloth_plasticity is not None and plastic_hinge_count > 0 and isinstance(solver.energy, ExtendedConstraintEnergy):
+        cloth_plasticity.hinge_pairs_ref = solver.energy.dist_pairs
+        cloth_plasticity.hinge_rest_ref = solver.energy.dist_rest_lengths
+        cloth_plasticity.hinge_offset = plastic_hinge_offset
+        cloth_plasticity.hinge_count = plastic_hinge_count
+        cloth_plasticity.hinge_init_rest = solver.energy.dist_rest_lengths[plastic_hinge_offset:plastic_hinge_offset + plastic_hinge_count].contiguous().clone()
+
     face_counts = [len(f) for f in face_list]
     tb = _build_cloth_tearing_buffers(
         sources_meta, face_list, faces_np, rest_t, solver,
@@ -2329,6 +2671,7 @@ def _build_cloth_domain(
             else torch.empty((0, 3), dtype=torch.float32, device=device)
         ),
         cloth_counts=list(vertex_counts),
+        plasticity=cloth_plasticity,
         enable_tearing=tb["enable_tearing"],
         tear_mode=tb["tear_mode"],
         tear_threshold=tb["tear_threshold"],
@@ -2476,6 +2819,9 @@ def _build_tet_domain(
     tet_surf_gather, tet_surf_faces, tet_out_counts, tet_surf_face_counts = _build_tet_surface_extractor(
         sources_meta, vertex_counts, offsets, model, device, cloth_vertex_count=0,
     )
+    tet_plasticity = build_plasticity_state(
+        solver.model, None, None, sources_meta, [len(t) for t in tet_list], device
+    )
 
     source_start_frames: list[tuple[int, int, int]] = []
     for i, src in enumerate(sources_meta):
@@ -2503,6 +2849,7 @@ def _build_tet_domain(
         tet_surface_faces_np=tet_surf_faces,
         tet_out_counts=tet_out_counts,
         tet_surface_face_counts=tet_surf_face_counts,
+        plasticity=tet_plasticity,
     )
 
 

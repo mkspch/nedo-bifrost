@@ -52,6 +52,26 @@ Incompressibility (Poisson's ratio, `0.0` to `0.49`). `0.0` allows sponge-like v
 
 Coefficient of friction against colliders and other simulated bodies (`0.0` = frictionless, `0.6` = default).
 
+### `damping`
+
+Local velocity damping applied only to this soft-body source (`0.0` to `10.0`, default `0.0`). Added on top of `nedo_solver_settings.damping` so you can calm one soft body without damping bouncy objects in the same solver.
+
+### `enable_plasticity`
+
+Enables GPU elastoplastic permanent deformation for volumetric soft bodies (clay, dented metal, crushed foam, mud). When tetrahedral Green-Lagrange strain exceeds `yield_threshold`, each tetrahedron's rest matrix blends in-place on the GPU with zero CUDA Graph rebuilds. Rewinding to the start frame restores the original undeformed shape.
+
+### `yield_threshold`
+
+Minimum volumetric strain above which permanent plastic yielding begins (default `0.15`).
+
+### `plastic_rate`
+
+Fraction of excess strain absorbed into permanent deformation per frame (`0.01` to `1.0`, default `0.2`).
+
+### `max_plastic_strain`
+
+Safety cap on total cumulative plastic strain (`0.05` to `2.0`, default `0.5`) to prevent degenerate tetrahedra under heavy crushing.
+
 ### `mass_weights`
 
 Optional per-vertex weight map (`array<float>`) multiplying `mass_density` (averaged onto tetrahedra). Useful for weighted bottoms or uneven density distributions. Leave empty for uniform mass.

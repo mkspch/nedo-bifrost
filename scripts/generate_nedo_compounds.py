@@ -558,6 +558,13 @@ def main() -> None:
                 "portDefault": "0.6f",
                 "metadata": range_meta("0.0", "1.0"),
             },
+            {
+                "portName": "damping",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.0f",
+                "metadata": range_meta("0.0", "10.0"),
+            },
             {"portName": "enable_tearing", "portDirection": "input", "portType": "bool", "portDefault": "false"},
             {
                 "portName": "tear_mode",
@@ -573,6 +580,28 @@ def main() -> None:
                 "portDefault": "1.35f",
                 "metadata": range_meta("1.05", "3.0"),
             },
+            {"portName": "enable_plasticity", "portDirection": "input", "portType": "bool", "portDefault": "false"},
+            {
+                "portName": "yield_threshold",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.15f",
+                "metadata": range_meta("0.01", "1.0"),
+            },
+            {
+                "portName": "plastic_rate",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.2f",
+                "metadata": range_meta("0.01", "1.0"),
+            },
+            {
+                "portName": "max_plastic_strain",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.5f",
+                "metadata": range_meta("0.05", "2.0"),
+            },
             {"portName": "mass_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
             {"portName": "stretch_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
             {"portName": "bend_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
@@ -584,15 +613,17 @@ def main() -> None:
         extra_prop_names=[
             "enable", "start_frame", "initial_velocity", "mass_density",
             "stretch_stiffness", "area_stiffness", "bend_stiffness",
-            "friction", "enable_tearing", "tear_mode", "tear_stretch",
+            "friction", "damping", "enable_tearing", "tear_mode", "tear_stretch",
+            "enable_plasticity", "yield_threshold", "plastic_rate", "max_plastic_strain",
             "mass_weights", "stretch_weights", "bend_weights", "tear_weights",
             "rest_positions",
         ],
         layout_spec=[
             (None, True, ["geometry"]),
             ("General", True, ["enable", "start_frame", "initial_velocity"]),
-            ("Material", True, ["mass_density", "stretch_stiffness", "area_stiffness", "bend_stiffness", "friction"]),
+            ("Material", True, ["mass_density", "stretch_stiffness", "area_stiffness", "bend_stiffness", "friction", "damping"]),
             ("Tearing", False, ["enable_tearing", "tear_mode", "tear_stretch"]),
+            ("Plasticity", False, ["enable_plasticity", "yield_threshold", "plastic_rate", "max_plastic_strain"]),
             ("Weight Maps", False, ["mass_weights", "stretch_weights", "bend_weights", "tear_weights"]),
             ("Advanced", False, ["rest_positions"]),
         ],
@@ -633,6 +664,35 @@ def main() -> None:
                 "portDefault": "0.6f",
                 "metadata": range_meta("0.0", "1.0"),
             },
+            {
+                "portName": "damping",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.0f",
+                "metadata": range_meta("0.0", "10.0"),
+            },
+            {"portName": "enable_plasticity", "portDirection": "input", "portType": "bool", "portDefault": "false"},
+            {
+                "portName": "yield_threshold",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.15f",
+                "metadata": range_meta("0.01", "1.0"),
+            },
+            {
+                "portName": "plastic_rate",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.2f",
+                "metadata": range_meta("0.01", "1.0"),
+            },
+            {
+                "portName": "max_plastic_strain",
+                "portDirection": "input",
+                "portType": "float",
+                "portDefault": "0.5f",
+                "metadata": range_meta("0.05", "2.0"),
+            },
             {"portName": "mass_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
             {"portName": "stiffness_weights", "portDirection": "input", "portType": "array<float>", "portDefault": []},
             {"portName": "rest_positions", "portDirection": "input", "portType": "array<Math::float3>", "portDefault": []},
@@ -642,18 +702,74 @@ def main() -> None:
         source_type="tet",
         extra_prop_names=[
             "tet_indices", "enable", "start_frame", "initial_velocity",
-            "mass_density", "stiffness", "volume_preservation", "friction",
+            "mass_density", "stiffness", "volume_preservation", "friction", "damping",
+            "enable_plasticity", "yield_threshold", "plastic_rate", "max_plastic_strain",
             "mass_weights", "stiffness_weights",
             "rest_positions", "surface_only_output",
         ],
         layout_spec=[
             (None, True, ["geometry", "tet_indices"]),
             ("General", True, ["enable", "start_frame", "initial_velocity"]),
-            ("Material", True, ["mass_density", "stiffness", "volume_preservation", "friction"]),
+            ("Material", True, ["mass_density", "stiffness", "volume_preservation", "friction", "damping"]),
+            ("Plasticity", False, ["enable_plasticity", "yield_threshold", "plastic_rate", "max_plastic_strain"]),
             ("Weight Maps", False, ["mass_weights", "stiffness_weights"]),
             ("Advanced", False, ["rest_positions", "surface_only_output"]),
         ],
     )
+
+    # v1.3.0: Hair, cables & ropes source (strands -> internal cloth ribbon/tube)
+    _strand_nodes, _strand_conns, _strand_vals = _chain_set_properties(
+        fixed_props=[("nedo_source_type", "string", "strand")],
+        port_props=[
+            "enable", "start_frame", "initial_velocity",
+            "ribbon_width", "profile", "pin_roots",
+            "mass_density", "stretch_stiffness", "area_stiffness", "bend_stiffness", "friction", "damping",
+        ],
+        out_port_name="strand_source",
+        geo_port_alias=("geometry", "strands"),
+    )
+    _strand_last = _strand_conns.pop()
+    _strand_nodes.append({
+        "nodeName": "pack_arr",
+        "nodeType": "Core::Array::build_array",
+        "multiInPortNames": ["val0"],
+    })
+    _strand_conns.append({"source": _strand_last["source"], "target": "pack_arr.first.val0"})
+    _strand_conns.append({"source": "pack_arr.array", "target": ".strand_source"})
+    _strand_doc = make_header()
+    _strand_doc["compounds"] = [{
+        "name": "Simulation::NeDO::make_nedo_strand",
+        "metadata": [
+            {"metaName": "type", "metaType": "string", "metaValue": "BifrostGraph,Simulation::NeDO,make_nedo_strand"},
+            {"metaName": "documentation", "metaType": "string", "metaValue": _doc_rel_path("Simulation::NeDO::make_nedo_strand")},
+            ui_layout_meta([
+                (None, True, ["strands"]),
+                ("General", True, ["enable", "start_frame", "initial_velocity"]),
+                ("Strand Shape", True, ["ribbon_width", "profile", "pin_roots"]),
+                ("Material", True, ["mass_density", "stretch_stiffness", "area_stiffness", "bend_stiffness", "friction", "damping"]),
+            ]),
+        ],
+        "ports": [
+            {"portName": "strands", "portDirection": "input", "portType": "array<Object>", "isDefaultFanIn": "true"},
+            {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "start_frame", "portDirection": "input", "portType": "float", "portDefault": "1f"},
+            {"portName": "initial_velocity", "portDirection": "input", "portType": "Math::float3", "portDefault": {"x": "0f", "y": "0f", "z": "0f"}},
+            {"portName": "ribbon_width", "portDirection": "input", "portType": "float", "portDefault": "0.5f", "metadata": range_meta("0.05", "5.0")},
+            {"portName": "profile", "portDirection": "input", "portType": "string", "portDefault": "Ribbon Strip", "metadata": combo_meta(["Ribbon Strip", "Cable Tube"])},
+            {"portName": "pin_roots", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "mass_density", "portDirection": "input", "portType": "float", "portDefault": "2.0f", "metadata": range_meta("0.1", "10.0")},
+            {"portName": "stretch_stiffness", "portDirection": "input", "portType": "float", "portDefault": "25.0f", "metadata": range_meta("0.1", "200.0")},
+            {"portName": "area_stiffness", "portDirection": "input", "portType": "float", "portDefault": "25.0f", "metadata": range_meta("0.1", "200.0")},
+            {"portName": "bend_stiffness", "portDirection": "input", "portType": "float", "portDefault": "0.005f", "metadata": range_meta("0.0", "0.2")},
+            {"portName": "friction", "portDirection": "input", "portType": "float", "portDefault": "0.4f", "metadata": range_meta("0.0", "1.0")},
+            {"portName": "damping", "portDirection": "input", "portType": "float", "portDefault": "1.5f", "metadata": range_meta("0.0", "10.0")},
+            {"portName": "strand_source", "portDirection": "output", "portType": "array<Object>"},
+        ],
+        "compoundNodes": _strand_nodes,
+        "connections": _strand_conns,
+        "values": _strand_vals,
+    }]
+    files["make_nedo_strand.json"] = _strand_doc
 
     files["make_nedo_collider.json"] = make_property_packer_compound(
         "Simulation::NeDO::make_nedo_collider",
@@ -901,6 +1017,75 @@ def main() -> None:
         ],
     )
 
+    files["nedo_pressure_constraint.json"] = make_property_packer_compound(
+        "Simulation::NeDO::nedo_pressure_constraint",
+        ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "Object", "portDefault": {}},
+            {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "pressure_scale", "portDirection": "input", "portType": "float", "portDefault": "1.0f", "metadata": range_meta("0.1", "5.0")},
+            {"portName": "pump_rate", "portDirection": "input", "portType": "float", "portDefault": "0.0f", "metadata": range_meta("-2.0", "2.0")},
+            {"portName": "stiffness", "portDirection": "input", "portType": "float", "portDefault": "15.0f", "metadata": range_meta("0.0", "100.0")},
+            {"portName": "target_domain", "portDirection": "input", "portType": "string", "portDefault": "cloth", "metadata": combo_meta(["cloth", "tet"])},
+            {"portName": "source_index", "portDirection": "input", "portType": "int", "portDefault": "0L"},
+        ],
+        out_port_name="constraint",
+        fixed_props=[("nedo_constraint_type", "string", "pressure")],
+        port_props=["geometry", "enable", "pressure_scale", "pump_rate", "stiffness", "target_domain", "source_index"],
+        wrap_as_array=True,
+        layout_spec=[
+            (None, True, ["geometry"]),
+            ("Constraint", True, ["enable", "pressure_scale", "pump_rate", "stiffness"]),
+            ("Target", False, ["target_domain", "source_index"]),
+        ],
+    )
+
+    files["nedo_distance_constraint.json"] = make_property_packer_compound(
+        "Simulation::NeDO::nedo_distance_constraint",
+        ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "array<Object>", "isDefaultFanIn": "true"},
+            {"portName": "strands", "portDirection": "input", "portType": "Object", "portDefault": {}},
+            {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "max_distance", "portDirection": "input", "portType": "float", "portDefault": "5.0f", "metadata": range_meta("0.0", "50.0")},
+            {"portName": "rest_scale", "portDirection": "input", "portType": "float", "portDefault": "1.0f", "metadata": range_meta("0.1", "3.0")},
+            {"portName": "stiffness", "portDirection": "input", "portType": "float", "portDefault": "20.0f", "metadata": range_meta("0.0", "200.0")},
+            {"portName": "break_distance", "portDirection": "input", "portType": "float", "portDefault": "0.0f", "metadata": range_meta("0.0", "20.0")},
+            {"portName": "target_domain", "portDirection": "input", "portType": "string", "portDefault": "cloth", "metadata": combo_meta(["cloth", "tet"])},
+            {"portName": "source_index", "portDirection": "input", "portType": "int", "portDefault": "0L"},
+        ],
+        out_port_name="constraint",
+        fixed_props=[("nedo_constraint_type", "string", "distance")],
+        port_props=["geometry", "strands", "enable", "max_distance", "rest_scale", "stiffness", "break_distance", "target_domain", "source_index"],
+        wrap_as_array=True,
+        layout_spec=[
+            (None, True, ["geometry", "strands"]),
+            ("Constraint", True, ["enable", "max_distance", "rest_scale", "stiffness", "break_distance"]),
+            ("Target", False, ["target_domain", "source_index"]),
+        ],
+    )
+
+    files["nedo_struts_constraint.json"] = make_property_packer_compound(
+        "Simulation::NeDO::nedo_struts_constraint",
+        ports=[
+            {"portName": "geometry", "portDirection": "input", "portType": "Object", "portDefault": {}},
+            {"portName": "enable", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "strut_count", "portDirection": "input", "portType": "int", "portDefault": "256L", "metadata": range_meta("16", "2048")},
+            {"portName": "stiffness", "portDirection": "input", "portType": "float", "portDefault": "10.0f", "metadata": range_meta("0.0", "100.0")},
+            {"portName": "max_distance", "portDirection": "input", "portType": "float", "portDefault": "0.0f", "metadata": range_meta("0.0", "100.0")},
+            {"portName": "break_distance", "portDirection": "input", "portType": "float", "portDefault": "0.0f", "metadata": range_meta("0.0", "20.0")},
+            {"portName": "target_domain", "portDirection": "input", "portType": "string", "portDefault": "cloth", "metadata": combo_meta(["cloth", "tet"])},
+            {"portName": "source_index", "portDirection": "input", "portType": "int", "portDefault": "0L"},
+        ],
+        out_port_name="constraint",
+        fixed_props=[("nedo_constraint_type", "string", "struts")],
+        port_props=["geometry", "enable", "strut_count", "stiffness", "max_distance", "break_distance", "target_domain", "source_index"],
+        wrap_as_array=True,
+        layout_spec=[
+            (None, True, ["geometry"]),
+            ("Constraint", True, ["enable", "strut_count", "stiffness", "max_distance", "break_distance"]),
+            ("Target", False, ["target_domain", "source_index"]),
+        ],
+    )
+
     files["nedo_solver_settings.json"] = make_property_packer_compound(
         "Simulation::NeDO::nedo_solver_settings",
         ports=[
@@ -1014,6 +1199,16 @@ def main() -> None:
             {"portName": "compute_energy", "portDirection": "input", "portType": "bool", "portDefault": "false"},
             {"portName": "enable_cuda_graph", "portDirection": "input", "portType": "bool", "portDefault": "true"},
             {"portName": "enable_memory_cache", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "use_tf32", "portDirection": "input", "portType": "bool", "portDefault": "true"},
+            {"portName": "use_torch_compile", "portDirection": "input", "portType": "bool", "portDefault": "false"},
+            {"portName": "deterministic_mode", "portDirection": "input", "portType": "bool", "portDefault": "false"},
+            {
+                "portName": "collision_search_mode",
+                "portDirection": "input",
+                "portType": "string",
+                "portDefault": "Standard (Spatial Hash)",
+                "metadata": combo_meta(["Standard (Spatial Hash)", "Fast Dense (Meshlet)", "Fast Coherent (BVH8)"]),
+            },
         ],
         out_port_name="solver_settings",
         fixed_props=[],
@@ -1028,6 +1223,7 @@ def main() -> None:
             "scene_units_in_meters", "weights_path",
             "diagnostic_display", "diagnostic_range", "compute_energy",
             "enable_cuda_graph", "enable_memory_cache",
+            "use_tf32", "use_torch_compile", "deterministic_mode", "collision_search_mode",
         ],
         layout_spec=[
             ("General", True, ["enable_solver", "start_frame"]),
@@ -1046,11 +1242,15 @@ def main() -> None:
                 "prevent_intersections", "intersection_safety", "collision_search_radius",
                 "scene_units_in_meters", "weights_path",
             ]),
-            ("Performance", False, ["enable_cuda_graph", "enable_memory_cache"]),
+            ("Performance", False, [
+                "enable_cuda_graph", "enable_memory_cache",
+                "use_tf32", "use_torch_compile", "deterministic_mode", "collision_search_mode",
+            ]),
         ],
     )
 
-    files["simulate_nedo.json"] = build_simulate_nedo()
+    # NOTE: simulate_nedo.json contains custom drag probe + diagnostic shading sub-compounds;
+    # never overwrite it automatically from this generator.
     files["tetrahedralize_mesh.json"] = build_tetrahedralize_mesh()
 
     for fname, content in files.items():

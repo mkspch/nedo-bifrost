@@ -282,6 +282,14 @@ class CompiledConstraints:
     attachment_damping: torch.Tensor | None = None
     stitch_weight_bindings: list[dict] = field(default_factory=list)
     attach_weight_bindings: list[dict] = field(default_factory=list)
+    # v1.3.0: Distance / Internal Struts (2-point Hookean springs with rest lengths)
+    dist_pairs: torch.Tensor | None = None          # (D, 2) long
+    dist_rest_lengths: torch.Tensor | None = None   # (D,) float32
+    dist_stiffness: torch.Tensor | None = None      # (D,) float32
+    dist_break_distances: torch.Tensor | None = None  # (D,) float32
+    dist_weights: torch.Tensor | None = None        # (D,) float32
+    # v1.3.0: Closed-cloth internal Pressure constraints
+    pressure_specs: list[dict] = field(default_factory=list)
 
 
 def _closest_point_on_triangles(points: np.ndarray, tri_verts: np.ndarray, tri_faces: np.ndarray):
@@ -872,3 +880,382 @@ def compile_constraints(
         stitch_weight_bindings=stitch_weight_bindings,
         attach_weight_bindings=attach_weight_bindings,
     )
+
+
+# ---------------------------------------------------------------------------
+# v1.3.0: Closed-cloth Pressure, Distance Springs & Internal Struts
+# ---------------------------------------------------------------------------
+
+@wp.kernel
+def _distance_spring_constraints(
+    x: wp.array[wp.vec3],
+    pairs: wp.array2d[wp.int64],
+    rest_len: wp.array[float],
+    stiffness: wp.array[float],
+    weights: wp.array[float],
+    values: wp.array[float],
+    gradient: wp.array[wp.vec3],
+):
+    row = wp.tid()
+    w = weights[row]
+    if w <= 0.0:
+        return
+    ia = pairs[row, 0]
+    ib = pairs[row, 1]
+    d = x[ib] - x[ia]
+    dist = wp.length(d)
+    if dist <= 1e-8:
+        return
+    diff = dist - rest_len[row]
+    eff_k = stiffness[row] * w
+    if values.shape[0] > 0:
+        wp.atomic_add(values, 0, 0.5 * eff_k * diff * diff)
+    if gradient.shape[0] > 0:
+        f = eff_k * diff * (d / dist)
+        wp.atomic_add(gradient, ia, -f)
+        wp.atomic_add(gradient, ib, f)
+
+
+@wp.kernel
+def _pressure_volume_sum(
+    x: wp.array[wp.vec3],
+    faces: wp.array2d[wp.int64],
+    vol_out: wp.array[float],
+):
+    tid = wp.tid()
+    p0 = x[faces[tid, 0]]
+    p1 = x[faces[tid, 1]]
+    p2 = x[faces[tid, 2]]
+    # Signed tetrahedron volume relative to origin (exact for closed meshes)
+    wp.atomic_add(vol_out, 0, wp.dot(p0, wp.cross(p1, p2)) * (1.0 / 6.0))
+
+
+@wp.kernel
+def _pressure_gradient(
+    x: wp.array[wp.vec3],
+    faces: wp.array2d[wp.int64],
+    vol_out: wp.array[float],
+    target_vol_buf: wp.array[float],
+    stiffness: float,
+    gradient: wp.array[wp.vec3],
+):
+    tid = wp.tid()
+    v_curr = vol_out[0]
+    target_vol = target_vol_buf[0]
+    # Constraint C = v_curr - target_vol; E = 0.5 * k * C^2; dE/dx = k * C * dV/dx
+    coeff = stiffness * (v_curr - target_vol) * (1.0 / 6.0)
+    i0 = faces[tid, 0]
+    i1 = faces[tid, 1]
+    i2 = faces[tid, 2]
+    p0 = x[i0]
+    p1 = x[i1]
+    p2 = x[i2]
+    wp.atomic_add(gradient, i0, coeff * wp.cross(p1, p2))
+    wp.atomic_add(gradient, i1, coeff * wp.cross(p2, p0))
+    wp.atomic_add(gradient, i2, coeff * wp.cross(p0, p1))
+
+
+class ExtendedConstraintEnergy(BreakableStitchEnergy):
+    """Extends BreakableStitchEnergy with v1.3.0 Distance, Internal Struts & Pressure energies.
+
+    All operations run in Warp on fixed GPU buffers so CUDA Graph capture stays active.
+    """
+
+    def __init__(
+        self,
+        *args,
+        dist_pairs: torch.Tensor | None = None,
+        dist_rest_lengths: torch.Tensor | None = None,
+        dist_stiffness: torch.Tensor | None = None,
+        dist_break_distances: torch.Tensor | None = None,
+        dist_weights: torch.Tensor | None = None,
+        pressure_entries: list[dict] | None = None,
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        dev = self.indices.device
+        self.dist_pairs = (
+            dist_pairs.contiguous()
+            if dist_pairs is not None and len(dist_pairs) > 0
+            else torch.empty((0, 2), dtype=torch.long, device=dev)
+        )
+        self.dist_rest_lengths = (
+            dist_rest_lengths.contiguous()
+            if dist_rest_lengths is not None and len(dist_rest_lengths) == len(self.dist_pairs)
+            else torch.zeros(len(self.dist_pairs), dtype=torch.float32, device=dev)
+        )
+        self.dist_stiffness = (
+            dist_stiffness.contiguous()
+            if dist_stiffness is not None and len(dist_stiffness) == len(self.dist_pairs)
+            else torch.full((len(self.dist_pairs),), 1000.0, dtype=torch.float32, device=dev)
+        )
+        self.dist_break_distances = (
+            dist_break_distances.contiguous()
+            if dist_break_distances is not None and len(dist_break_distances) == len(self.dist_pairs)
+            else torch.zeros(len(self.dist_pairs), dtype=torch.float32, device=dev)
+        )
+        self.dist_weights = (
+            dist_weights.contiguous().clone()
+            if dist_weights is not None and len(dist_weights) == len(self.dist_pairs)
+            else torch.ones(len(self.dist_pairs), dtype=torch.float32, device=dev)
+        )
+        self._dist_init_weights = self.dist_weights.clone()
+        self._dist_intact_mask = torch.ones_like(self.dist_weights)
+        self.has_breakable_dist = (
+            bool((self.dist_break_distances > 0.0).any().item()) if len(self.dist_break_distances) > 0 else False
+        )
+        self.has_breakable = self.has_breakable or self.has_breakable_dist
+
+        self._dist_pairs_wp = from_torch(self.dist_pairs) if len(self.dist_pairs) > 0 else None
+        self._dist_rest_wp = from_torch(self.dist_rest_lengths) if len(self.dist_pairs) > 0 else None
+        self._dist_stiff_wp = from_torch(self.dist_stiffness) if len(self.dist_pairs) > 0 else None
+        self._dist_w_wp = from_torch(self.dist_weights) if len(self.dist_pairs) > 0 else None
+
+        # Each pressure entry shares fixed-address GPU `target_vol_buf` so pump_rate & animated pressure_scale run inside CUDA Graph!
+        self.pressure_entries: list[dict] = []
+        if pressure_entries:
+            for pe in pressure_entries:
+                f_t = pe["faces"].contiguous()
+                vb = torch.zeros(1, dtype=torch.float32, device=dev)
+                signed_v0 = float(pe.get("signed_rest_vol", pe.get("rest_vol", pe["target_vol"])))
+                rest_v = abs(signed_v0)
+                eff_k = float(pe["stiffness"]) / max(rest_v, 1e-6)
+                tvb = pe.get("target_vol_buf")
+                if tvb is None:
+                    tvb = torch.tensor([float(pe["target_vol"])], dtype=torch.float32, device=dev)
+                self.pressure_entries.append({
+                    "faces": f_t,
+                    "faces_wp": from_torch(f_t),
+                    "signed_rest_vol": signed_v0,
+                    "rest_vol": rest_v,
+                    "base_scale": float(pe.get("pressure_scale", 1.0)),
+                    "pump_rate": float(pe.get("pump_rate", 0.0)),
+                    "target_vol": float(pe["target_vol"]),
+                    "target_vol_buf": tvb,
+                    "target_vol_buf_wp": from_torch(tvb),
+                    "stiffness": float(pe["stiffness"]),
+                    "eff_stiffness": eff_k,
+                    "vol_buf": vb,
+                    "vol_buf_wp": from_torch(vb),
+                })
+
+    @torch.no_grad()
+    def update_pressure_targets(self, elapsed_sec: float, live_scales: list[float] | None = None, live_rates: list[float] | None = None) -> None:
+        """Update fixed-address GPU target volume buffers in-place (zero CUDA Graph rebuilds)."""
+        for idx, pe in enumerate(self.pressure_entries):
+            base_s = float(live_scales[idx]) if (live_scales is not None and idx < len(live_scales)) else pe["base_scale"]
+            rate = float(live_rates[idx]) if (live_rates is not None and idx < len(live_rates)) else pe["pump_rate"]
+            eff_scale = max(0.05, base_s + rate * max(0.0, float(elapsed_sec)))
+            pe["target_vol_buf"].fill_(pe["signed_rest_vol"] * eff_scale)
+
+    @torch.no_grad()
+    def reset_weights(self) -> None:
+        super().reset_weights()
+        if len(self.dist_weights) > 0:
+            self._dist_intact_mask.fill_(1.0)
+            self.dist_weights.copy_(self._dist_init_weights)
+
+    @torch.no_grad()
+    def update_broken(self, positions: torch.Tensor) -> int:
+        n_snapped = super().update_broken(positions)
+        if self.has_breakable_dist and len(self.dist_pairs) > 0:
+            d = positions[self.dist_pairs[:, 1]] - positions[self.dist_pairs[:, 0]]
+            dist = d.norm(dim=-1)
+            snap = (
+                (self._dist_intact_mask > 0.0)
+                & (self.dist_break_distances > 0.0)
+                & (dist > self.dist_rest_lengths + self.dist_break_distances)
+            )
+            n_d = int(snap.sum().item())
+            if n_d > 0:
+                self._dist_intact_mask[snap] = 0.0
+                self.dist_weights[snap] = 0.0
+                n_snapped += n_d
+        return n_snapped
+
+    def _ext_eval_and_grad(self, candidate, values, gradient):
+        with wp.ScopedStream(warp_stream(candidate.device), sync_enter=False, sync_exit=False):
+            if len(self.dist_pairs) > 0 and self._dist_pairs_wp is not None:
+                self.launcher.launch(
+                    _distance_spring_constraints,
+                    len(self.dist_pairs),
+                    inputs=[
+                        (candidate, wp.vec3),
+                        self._dist_pairs_wp,
+                        self._dist_rest_wp,
+                        self._dist_stiff_wp,
+                        self._dist_w_wp,
+                        values,
+                        (gradient, wp.vec3),
+                    ],
+                )
+            for idx_p, pe in enumerate(self.pressure_entries):
+                nf = len(pe["faces"])
+                if nf == 0 or pe["stiffness"] <= 0.0:
+                    continue
+                pe["vol_buf"].zero_()
+                self.launcher.launch(
+                    _pressure_volume_sum,
+                    nf,
+                    inputs=[(candidate, wp.vec3), pe["faces_wp"], pe["vol_buf_wp"]],
+                )
+                if values.shape[0] > 1:
+                    dv = pe["vol_buf"] - pe["target_vol_buf"]
+                    values[1].add_(0.5 * pe["eff_stiffness"] * (dv[0] * dv[0]))
+                if gradient.shape[0] > 0:
+                    self.launcher.launch(
+                        _pressure_gradient,
+                        nf,
+                        inputs=[
+                            (candidate, wp.vec3),
+                            pe["faces_wp"],
+                            pe["vol_buf_wp"],
+                            pe["target_vol_buf_wp"],
+                            pe["eff_stiffness"],
+                            (gradient, wp.vec3),
+                        ],
+                    )
+
+    @torch.no_grad()
+    def evaluate(self, candidate, *args, **kwargs):
+        val, terms = super().evaluate(candidate, *args, **kwargs)
+        if len(self.dist_pairs) > 0 or self.pressure_entries:
+            ext_v = candidate.new_zeros(2)
+            self._ext_eval_and_grad(candidate, ext_v, self.empty_vectors)
+            if len(self.dist_pairs) > 0:
+                terms["distance"] = ext_v[0]
+            if self.pressure_entries:
+                terms["pressure"] = ext_v[1]
+            val = val + ext_v.sum()
+        return val, terms
+
+    @torch.no_grad()
+    def gradient(self, candidate, *args, **kwargs):
+        grad = super().gradient(candidate, *args, **kwargs)
+        if len(self.dist_pairs) > 0 or self.pressure_entries:
+            self._ext_eval_and_grad(candidate, self.empty_values, grad)
+        return grad
+
+
+def compute_closed_mesh_volume(positions: np.ndarray, faces: np.ndarray) -> float:
+    """Exact signed volume of a closed triangle mesh."""
+    if len(positions) == 0 or len(faces) == 0:
+        return 0.0
+    p0 = positions[faces[:, 0]]
+    p1 = positions[faces[:, 1]]
+    p2 = positions[faces[:, 2]]
+    return float(np.sum(np.einsum("ij,ij->i", p0, np.cross(p1, p2))) / 6.0)
+
+
+def build_internal_struts(
+    positions: np.ndarray,
+    faces: np.ndarray,
+    v_offset: int = 0,
+    strut_count: int = 256,
+    max_distance: float = 0.0,
+    rest_scale: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate interior elastic struts connecting opposite walls of a closed mesh.
+
+    Fast vectorized normal-aligned pairing using vertex normals + inward ray scoring.
+    """
+    n_v = len(positions)
+    if n_v < 4 or len(faces) == 0 or strut_count <= 0:
+        return np.empty((0, 2), dtype=np.int64), np.empty((0,), dtype=np.float32)
+
+    # Compute smooth outward vertex normals
+    v_nrm = np.zeros_like(positions, dtype=np.float64)
+    p0, p1, p2 = positions[faces[:, 0]], positions[faces[:, 1]], positions[faces[:, 2]]
+    fn = np.cross(p1 - p0, p2 - p0)
+    np.add.at(v_nrm, faces[:, 0], fn)
+    np.add.at(v_nrm, faces[:, 1], fn)
+    np.add.at(v_nrm, faces[:, 2], fn)
+    n_len = np.clip(np.linalg.norm(v_nrm, axis=-1, keepdims=True), 1e-8, None)
+    v_nrm = (v_nrm / n_len).astype(np.float32)
+
+    # Ensure outward winding using signed volume sign
+    if compute_closed_mesh_volume(positions, faces) < 0.0:
+        v_nrm = -v_nrm
+
+    bbox_diag = float(np.linalg.norm(positions.max(axis=0) - positions.min(axis=0)))
+    max_d = max_distance if max_distance > 0.0 else bbox_diag * 1.1
+    min_d = bbox_diag * 0.05
+
+    step = max(1, n_v // max(1, int(strut_count)))
+    sample_ids = np.arange(0, n_v, step, dtype=np.int64)[:int(strut_count)]
+
+    pairs_set: set[tuple[int, int]] = set()
+    pairs: list[tuple[int, int]] = []
+    rests: list[float] = []
+
+    for i in sample_ids:
+        pi = positions[i]
+        inward = -v_nrm[i]
+        diff = positions - pi
+        dist = np.linalg.norm(diff, axis=-1)
+        valid = (dist >= min_d) & (dist <= max_d)
+        if not valid.any():
+            continue
+        dir_u = diff[valid] / dist[valid, None]
+        # Prefer opposite wall vertices well-aligned with the inward normal and facing back
+        align = dir_u @ inward
+        facing = -(v_nrm[valid] @ inward)
+        score = align + 0.5 * facing
+        good = (align > 0.65) & (facing > 0.25)
+        if not good.any():
+            good = align > 0.5
+        if not good.any():
+            continue
+        cand_idx = np.nonzero(valid)[0][good]
+        cand_score = score[good]
+        # Pick best aligned opposite hit (weighted slightly toward closer wall so struts stay inside)
+        cand_dist = dist[cand_idx]
+        best_local = int(np.argmax(cand_score - 0.15 * (cand_dist / max(bbox_diag, 1e-6))))
+        j = int(cand_idx[best_local])
+        a, b = (int(i), j) if i < j else (j, int(i))
+        if a != b and (a, b) not in pairs_set:
+            pairs_set.add((a, b))
+            pairs.append((a + v_offset, b + v_offset))
+            rests.append(float(dist[j]) * float(rest_scale))
+
+    if not pairs:
+        return np.empty((0, 2), dtype=np.int64), np.empty((0,), dtype=np.float32)
+    return np.asarray(pairs, dtype=np.int64), np.asarray(rests, dtype=np.float32)
+
+
+def build_distance_pairs_from_proximity(
+    pos_list: list[np.ndarray],
+    offsets: list[int],
+    elem_list: list[np.ndarray] | None,
+    max_distance: float,
+    rest_scale: float = 1.0,
+    max_per_vertex: int = 4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Connect nearby vertices across sources/islands holding their initial gap (`rest_scale`)."""
+    if not pos_list or max_distance <= 0.0:
+        return np.empty((0, 2), dtype=np.int64), np.empty((0,), dtype=np.float32)
+    counts = [len(p) for p in pos_list]
+    all_pos = np.concatenate(pos_list, axis=0)
+    local_to_global = np.concatenate([
+        np.arange(off, off + cnt, dtype=np.int64) for off, cnt in zip(offsets, counts)
+    ])
+    compact_offsets = []
+    c_off = 0
+    for cnt in counts:
+        compact_offsets.append(c_off)
+        c_off += cnt
+    compact_el = None
+    if elem_list and len(elem_list) == len(pos_list):
+        compact_el = [
+            (np.asarray(el, dtype=np.int64) - old_off + new_off) if (el is not None and len(el) > 0) else None
+            for el, old_off, new_off in zip(elem_list, offsets, compact_offsets)
+        ]
+    islands = compute_island_ids(len(all_pos), compact_el, counts, compact_offsets)
+    idx3, _ = build_auto_glue_pairs(all_pos, islands, max_distance, max_per_vertex=max_per_vertex)
+    if len(idx3) == 0:
+        return np.empty((0, 2), dtype=np.int64), np.empty((0,), dtype=np.float32)
+    va = idx3[:, 0]
+    vb = idx3[:, 1]
+    rests = np.linalg.norm(all_pos[vb] - all_pos[va], axis=-1).astype(np.float32) * float(rest_scale)
+    global_pairs = np.stack([local_to_global[va], local_to_global[vb]], axis=-1).astype(np.int64)
+    return global_pairs, rests
