@@ -24,7 +24,8 @@ void nedo_solve_step(
     float fps   AMINO_ANNOTATE("Amino::Port value=24.0f"),
     Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& cloth_mesh,
     Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& tet_mesh,
-    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& diagnostic_geo
+    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& diagnostic_geo,
+    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& strand_geo
 ) AMINO_ANNOTATE("Amino::Node");
 
 /// \brief Tetrahedralizes a polygon surface mesh into volumetric tet arrays for Geometry::Mesh::construct_mesh.
@@ -40,6 +41,16 @@ void nedo_tetrahedralize_mesh(
     Amino::MutablePtr<Amino::Array<uint32_t>>& face_offset,
     Amino::MutablePtr<Amino::Array<uint32_t>>& face_vertex,
     Amino::MutablePtr<Amino::Array<int32_t>>& tet_indices
+) AMINO_ANNOTATE("Amino::Node");
+
+/// \brief Attaches live previous-frame simulated positions & velocities onto source meshes for live modulate_influence.
+NEDO_OPS_DECL
+void nedo_prepare_influence_sources(
+    Amino::Array<Amino::Ptr<Bifrost::Object>> const& sources,
+    Amino::Array<Amino::Ptr<Bifrost::Object>> const& influences,
+    float frame AMINO_ANNOTATE("Amino::Port value=1.0f"),
+    Bifrost::Object const& settings,
+    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& out_sources
 ) AMINO_ANNOTATE("Amino::Node");
 
 } // namespace Internal

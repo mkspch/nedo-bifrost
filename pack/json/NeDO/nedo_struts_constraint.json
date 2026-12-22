@@ -1,0 +1,320 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "compounds": [
+        {
+            "name": "Simulation::NeDO::nedo_struts_constraint",
+            "metadata": [
+                {
+                    "metaName": "type",
+                    "metaType": "string",
+                    "metaValue": "BifrostGraph,Simulation::NeDO,nedo_struts_constraint"
+                },
+                {
+                    "metaName": "documentation",
+                    "metaType": "string",
+                    "metaValue": "../../docs/Simulation_NeDO_nedo_struts_constraint.md"
+                },
+                {
+                    "metaName": "UILayout",
+                    "metaType": "string",
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Constraint\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"strut_count\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"max_distance\"\n                    },\n                    {\n                        \"port\": \"break_distance\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Target\",\n                \"items\": [\n                    {\n                        \"port\": \"target_domain\"\n                    },\n                    {\n                        \"port\": \"source_index\"\n                    }\n                ],\n                \"unique_id\": 2\n            }\n        ]\n    }\n}\n"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "geometry",
+                    "portDirection": "input",
+                    "portType": "Object",
+                    "portDefault": {}
+                },
+                {
+                    "portName": "enable",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "strut_count",
+                    "portDirection": "input",
+                    "portType": "int",
+                    "portDefault": "256L",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "16"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "2048"
+                        }
+                    ]
+                },
+                {
+                    "portName": "stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "10.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "100.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "max_distance",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "100.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "break_distance",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "20.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "target_domain",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "cloth",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={cloth;tet}"
+                        }
+                    ]
+                },
+                {
+                    "portName": "source_index",
+                    "portDirection": "input",
+                    "portType": "int",
+                    "portDefault": "0L"
+                },
+                {
+                    "portName": "constraint",
+                    "portDirection": "output",
+                    "portType": "array<Object>"
+                }
+            ],
+            "compoundNodes": [
+                {
+                    "nodeName": "sp_0",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_1",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_2",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_3",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_4",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_5",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_6",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_7",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_8",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "pack_arr",
+                    "nodeType": "Core::Array::build_array",
+                    "multiInPortNames": [
+                        "val0"
+                    ]
+                }
+            ],
+            "connections": [
+                {
+                    "source": "sp_0.out_object",
+                    "target": "sp_1.object"
+                },
+                {
+                    "source": ".geometry",
+                    "target": "sp_1.value"
+                },
+                {
+                    "source": "sp_1.out_object",
+                    "target": "sp_2.object"
+                },
+                {
+                    "source": ".enable",
+                    "target": "sp_2.value"
+                },
+                {
+                    "source": "sp_2.out_object",
+                    "target": "sp_3.object"
+                },
+                {
+                    "source": ".strut_count",
+                    "target": "sp_3.value"
+                },
+                {
+                    "source": "sp_3.out_object",
+                    "target": "sp_4.object"
+                },
+                {
+                    "source": ".stiffness",
+                    "target": "sp_4.value"
+                },
+                {
+                    "source": "sp_4.out_object",
+                    "target": "sp_5.object"
+                },
+                {
+                    "source": ".max_distance",
+                    "target": "sp_5.value"
+                },
+                {
+                    "source": "sp_5.out_object",
+                    "target": "sp_6.object"
+                },
+                {
+                    "source": ".break_distance",
+                    "target": "sp_6.value"
+                },
+                {
+                    "source": "sp_6.out_object",
+                    "target": "sp_7.object"
+                },
+                {
+                    "source": ".target_domain",
+                    "target": "sp_7.value"
+                },
+                {
+                    "source": "sp_7.out_object",
+                    "target": "sp_8.object"
+                },
+                {
+                    "source": ".source_index",
+                    "target": "sp_8.value"
+                },
+                {
+                    "source": "sp_8.out_object",
+                    "target": "pack_arr.first.val0"
+                },
+                {
+                    "source": "pack_arr.array",
+                    "target": ".constraint"
+                }
+            ],
+            "values": [
+                {
+                    "valueName": "sp_0.key",
+                    "valueType": "string",
+                    "value": "nedo_constraint_type"
+                },
+                {
+                    "valueName": "sp_0.value",
+                    "valueType": "string",
+                    "value": "struts"
+                },
+                {
+                    "valueName": "sp_1.key",
+                    "valueType": "string",
+                    "value": "geometry"
+                },
+                {
+                    "valueName": "sp_2.key",
+                    "valueType": "string",
+                    "value": "enable"
+                },
+                {
+                    "valueName": "sp_3.key",
+                    "valueType": "string",
+                    "value": "strut_count"
+                },
+                {
+                    "valueName": "sp_4.key",
+                    "valueType": "string",
+                    "value": "stiffness"
+                },
+                {
+                    "valueName": "sp_5.key",
+                    "valueType": "string",
+                    "value": "max_distance"
+                },
+                {
+                    "valueName": "sp_6.key",
+                    "valueType": "string",
+                    "value": "break_distance"
+                },
+                {
+                    "valueName": "sp_7.key",
+                    "valueType": "string",
+                    "value": "target_domain"
+                },
+                {
+                    "valueName": "sp_8.key",
+                    "valueType": "string",
+                    "value": "source_index"
+                }
+            ]
+        }
+    ]
+}

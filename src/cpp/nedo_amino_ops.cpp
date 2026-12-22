@@ -364,6 +364,27 @@ struct SessionTracker {
     std::unordered_map<uint64_t, uint64_t> initialized_geo_hash;
 };
 
+struct PrevMeshState {
+    std::vector<float> pos; // orig_num_pts * 3 (Maya units)
+    std::vector<float> vel; // orig_num_pts * 3 (Maya units/s)
+};
+struct PrevStateCache {
+    std::mutex mu;
+    float last_frame = -1e9f;
+    std::unordered_map<uint64_t, PrevMeshState> entries;
+};
+PrevStateCache& prev_state_cache() {
+    static PrevStateCache c;
+    return c;
+}
+uint64_t make_prev_state_key(size_t src_idx, size_t mesh_idx, size_t num_pts) {
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_update(h, &src_idx, sizeof(src_idx));
+    h = fnv1a_update(h, &mesh_idx, sizeof(mesh_idx));
+    h = fnv1a_update(h, &num_pts, sizeof(num_pts));
+    return h;
+}
+
 SessionTracker& session_tracker() {
     static SessionTracker t;
     return t;
@@ -380,36 +401,143 @@ void nedo_solve_step(
     float fps,
     Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& cloth_mesh,
     Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& tet_mesh,
-    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& diagnostic_geo) {
+    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& diagnostic_geo,
+    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& strand_geo) {
 
     cloth_mesh     = Amino::newMutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>();
     tet_mesh       = Amino::newMutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>();
     diagnostic_geo = Amino::newMutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>();
+    strand_geo     = Amino::newMutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>();
 
     if (sources.empty()) return;
 
     bool enable_solver = get_bool(settings, "enable_solver", true);
 
-    // 1. Collect cloth sources & tet sources
+    // 1. Collect cloth sources, strand sources (wrapped as cloth ribbons/tubes), & tet sources
     struct SourceData {
-        std::string kind; // "cloth" or "tet"
+        std::string kind; // "cloth", "strand", or "tet"
+        size_t orig_src_idx = 0;
+        size_t orig_mesh_idx = 0;
+        size_t orig_num_pts = 0;
         Amino::Ptr<Bifrost::Object> wrapper;
         Amino::Ptr<Bifrost::Object> mesh;
         size_t num_verts = 0;
         uint64_t topo_hash = 14695981039346656037ULL;
         bool extracted_full = false;
+        bool is_strand = false;
+        int strand_ring_k = 2;
+        float ribbon_width = 0.5f;
+        size_t strand_orig_pts = 0;
+        std::vector<Index> strand_orig_offsets;
+        std::vector<int32_t> strand_root_pins;
         std::vector<float> positions;
         std::vector<float> rest;
         std::vector<float> velocity;
         std::vector<float> ext_accel;
         std::vector<float> ext_drag;
-        std::vector<int32_t> faces; // triangles (cloth)
+        std::vector<int32_t> faces; // triangles (cloth / strand ribbon)
         std::vector<int32_t> tets;  // flat 4*T (tet)
         std::vector<float> mass_weights;
         std::vector<float> stretch_weights;
         std::vector<float> bend_weights;
         std::vector<float> tear_weights;
         std::vector<float> stiffness_weights;
+    };
+
+    auto expand_strands_to_ribbon = [](Bifrost::Object const& strand_obj, float width, bool is_tube, bool pin_roots, SourceData& sd) -> bool {
+        auto pos = Bifrost::Geometry::getDataGeoPropValues<float3>(strand_obj, Bifrost::Geometry::sPointPosition);
+        auto off = Bifrost::Geometry::getDataGeoPropValues<Index>(strand_obj, Bifrost::Geometry::sStrandOffset);
+        if (!pos || pos->empty() || !off || off->size() < 2) return false;
+
+        int k = is_tube ? 3 : 2;
+        float hw = std::max(width * 0.5f, 1e-3f);
+        sd.is_strand = true;
+        sd.strand_ring_k = k;
+        sd.ribbon_width = width;
+        sd.strand_orig_pts = pos->size();
+        sd.strand_orig_offsets.assign(off->begin(), off->end());
+        sd.positions.clear();
+        sd.faces.clear();
+        sd.strand_root_pins.clear();
+
+        auto norm3 = [](float3 v) -> float3 {
+            float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+            return (l > 1e-8f) ? float3{v.x / l, v.y / l, v.z / l} : float3{0.0f, 1.0f, 0.0f};
+        };
+        auto cross3 = [](float3 a, float3 b) -> float3 {
+            return float3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+        };
+        auto dot3 = [](float3 a, float3 b) -> float {
+            return a.x * b.x + a.y * b.y + a.z * b.z;
+        };
+
+        int32_t v_cursor = 0;
+        const float angles[3] = {0.0f, 2.0943951f, 4.1887902f};
+        for (size_t si = 0; si + 1 < off->size(); ++si) {
+            size_t s0 = (*off)[si];
+            size_t s1 = (*off)[si + 1];
+            if (s1 <= s0 + 1 || s1 > pos->size()) continue;
+            float3 t0 = norm3(float3{(*pos)[s0 + 1].x - (*pos)[s0].x, (*pos)[s0 + 1].y - (*pos)[s0].y, (*pos)[s0 + 1].z - (*pos)[s0].z});
+            float3 ref = (std::abs(t0.x) < 0.9f) ? float3{1.0f, 0.0f, 0.0f} : float3{0.0f, 1.0f, 0.0f};
+            float3 b1 = norm3(cross3(t0, ref));
+            float3 b2 = norm3(cross3(t0, b1));
+
+            for (size_t pi = s0; pi < s1; ++pi) {
+                float3 tp;
+                if (pi == s0) tp = float3{(*pos)[pi + 1].x - (*pos)[pi].x, (*pos)[pi + 1].y - (*pos)[pi].y, (*pos)[pi + 1].z - (*pos)[pi].z};
+                else if (pi + 1 == s1) tp = float3{(*pos)[pi].x - (*pos)[pi - 1].x, (*pos)[pi].y - (*pos)[pi - 1].y, (*pos)[pi].z - (*pos)[pi - 1].z};
+                else tp = float3{(*pos)[pi + 1].x - (*pos)[pi - 1].x, (*pos)[pi + 1].y - (*pos)[pi - 1].y, (*pos)[pi + 1].z - (*pos)[pi - 1].z};
+                float3 tu = norm3(tp);
+                float d = dot3(b1, tu);
+                b1 = norm3(float3{b1.x - tu.x * d, b1.y - tu.y * d, b1.z - tu.z * d});
+                b2 = norm3(cross3(tu, b1));
+
+                float3 p = (*pos)[pi];
+                if (is_tube) {
+                    for (int a = 0; a < 3; ++a) {
+                        float ca = std::cos(angles[a]), sa = std::sin(angles[a]);
+                        sd.positions.push_back(p.x + hw * (ca * b1.x + sa * b2.x));
+                        sd.positions.push_back(p.y + hw * (ca * b1.y + sa * b2.y));
+                        sd.positions.push_back(p.z + hw * (ca * b1.z + sa * b2.z));
+                    }
+                    if (pi == s0 && pin_roots) {
+                        sd.strand_root_pins.push_back(v_cursor);
+                        sd.strand_root_pins.push_back(v_cursor + 1);
+                        sd.strand_root_pins.push_back(v_cursor + 2);
+                    }
+                    if (pi > s0) {
+                        int32_t p0 = v_cursor - 3, p1 = v_cursor;
+                        for (int a = 0; a < 3; ++a) {
+                            int32_t an = (a + 1) % 3;
+                            sd.faces.push_back(p0 + a); sd.faces.push_back(p0 + an); sd.faces.push_back(p1 + an);
+                            sd.faces.push_back(p0 + a); sd.faces.push_back(p1 + an); sd.faces.push_back(p1 + a);
+                        }
+                    }
+                    v_cursor += 3;
+                } else {
+                    sd.positions.push_back(p.x - hw * b1.x); sd.positions.push_back(p.y - hw * b1.y); sd.positions.push_back(p.z - hw * b1.z);
+                    sd.positions.push_back(p.x + hw * b1.x); sd.positions.push_back(p.y + hw * b1.y); sd.positions.push_back(p.z + hw * b1.z);
+                    if (pi == s0 && pin_roots) {
+                        sd.strand_root_pins.push_back(v_cursor);
+                        sd.strand_root_pins.push_back(v_cursor + 1);
+                    }
+                    if (pi > s0) {
+                        int32_t a0 = v_cursor - 2, a1 = v_cursor - 1, b0 = v_cursor, b1i = v_cursor + 1;
+                        sd.faces.push_back(a0); sd.faces.push_back(a1); sd.faces.push_back(b1i);
+                        sd.faces.push_back(a0); sd.faces.push_back(b1i); sd.faces.push_back(b0);
+                    }
+                    v_cursor += 2;
+                }
+            }
+        }
+        if (sd.positions.empty() || sd.faces.empty()) return false;
+        sd.num_verts = sd.positions.size() / 3;
+        sd.rest = sd.positions;
+        sd.velocity.assign(sd.positions.size(), 0.0f);
+        sd.topo_hash = fnv1a_update(sd.topo_hash, &sd.num_verts, sizeof(sd.num_verts));
+        sd.topo_hash = fnv1a_update(sd.topo_hash, sd.faces.data(), sd.faces.size() * sizeof(int32_t));
+        sd.extracted_full = true;
+        return true;
     };
 
     int start_frame_peek = get_int_alt(settings, "start_frame", "master_start_frame", 1);
@@ -477,16 +605,35 @@ void nedo_solve_step(
         if (meshes.empty()) continue;
 
         std::string kind = get_string(*src_obj, "nedo_source_type", "cloth");
-        for (const auto& mesh : meshes) {
+        for (size_t mi = 0; mi < meshes.size(); ++mi) {
+            const auto& mesh = meshes[mi];
             SourceData sd;
-            sd.kind    = kind;
-            sd.wrapper = src_obj;
-            sd.mesh    = mesh;
+            sd.kind          = kind;
+            sd.orig_src_idx  = i;
+            sd.orig_mesh_idx = mi;
+            sd.wrapper       = src_obj;
+            sd.mesh          = mesh;
 
-            if (kind == "tet") {
+            if (kind == "strand") {
+                float r_width = get_float(*src_obj, "ribbon_width", 0.5f);
+                bool is_tube = (get_string(*src_obj, "profile", "Ribbon Strip") == "Cable Tube");
+                bool pin_roots = get_bool(*src_obj, "pin_roots", true);
+                if (!expand_strands_to_ribbon(*mesh, r_width, is_tube, pin_roots, sd)) continue;
+                sd.orig_num_pts = sd.strand_orig_pts;
+                float3 init_vel = get_float3(*src_obj, "initial_velocity", float3{0.0f, 0.0f, 0.0f});
+                if (std::abs(init_vel.x) > 1e-6f || std::abs(init_vel.y) > 1e-6f || std::abs(init_vel.z) > 1e-6f) {
+                    for (size_t vi = 0; vi + 2 < sd.velocity.size(); vi += 3) {
+                        sd.velocity[vi + 0] += init_vel.x;
+                        sd.velocity[vi + 1] += init_vel.y;
+                        sd.velocity[vi + 2] += init_vel.z;
+                    }
+                }
+                sd.kind = "cloth";
+            } else if (kind == "tet") {
                 auto pos_prop = Bifrost::Geometry::getDataGeoPropValues<float3>(*mesh, Bifrost::Geometry::sPointPosition);
                 if (!pos_prop || pos_prop->empty()) continue;
                 sd.num_verts = pos_prop->size();
+                sd.orig_num_pts = sd.num_verts;
                 if (!extract_int_array(*src_obj, "tet_indices", sd.tets)) {
                     extract_int_array(*mesh, "tet_indices", sd.tets);
                 }
@@ -495,29 +642,76 @@ void nedo_solve_step(
                 sd.topo_hash = fnv1a_update(sd.topo_hash, sd.tets.data(), sd.tets.size() * sizeof(int32_t));
             } else {
                 if (!hash_raw_mesh_topology(*mesh, sd.topo_hash, sd.num_verts)) continue;
+                sd.orig_num_pts = sd.num_verts;
             }
 
-            // Optional per-vertex influences evaluated by simulate_nedo compound
-            if (!extract_float3_array(*src_obj, "nedo_external_acceleration", sd.ext_accel)) {
+            // Optional per-vertex influences evaluated by simulate_nedo compound (live v_after -> exact (v_after - v_prev) * fps)
+            std::vector<float> v_after;
+            if (extract_float3_array(*mesh, "nedo_external_v_after", v_after) && !v_after.empty()) {
+                std::vector<float> v_prev;
+                extract_float3_array(*mesh, "nedo_live_velocity", v_prev);
+                const float eff_fps = (fps > 1e-3f) ? fps : 24.0f;
+                sd.ext_accel.resize(v_after.size());
+                const bool has_vp = (v_prev.size() == v_after.size());
+                for (size_t k = 0; k < v_after.size(); ++k) {
+                    const float vp = has_vp ? v_prev[k] : 0.0f;
+                    sd.ext_accel[k] = (v_after[k] - vp) * eff_fps;
+                }
+            } else if (!extract_float3_array(*src_obj, "nedo_external_acceleration", sd.ext_accel)) {
                 extract_float3_array(*mesh, "nedo_external_acceleration", sd.ext_accel);
             }
             if (!extract_float_array(*src_obj, "nedo_external_drag", sd.ext_drag)) {
                 extract_float_array(*mesh, "nedo_external_drag", sd.ext_drag);
             }
+            const size_t expected_inf_pts = sd.is_strand ? sd.strand_orig_pts : sd.num_verts;
             if (sd.ext_drag.empty()) {
                 std::vector<float> vel1;
-                if (extract_float3_array(*mesh, "nedo_external_vel1", vel1) && vel1.size() == sd.num_verts * 3) {
+                if (extract_float3_array(*mesh, "nedo_external_vel1", vel1) && vel1.size() == expected_inf_pts * 3) {
                     const size_t nv_inf = vel1.size() / 3;
                     sd.ext_drag.resize(nv_inf, 0.0f);
                     bool any_drag = false;
-                    for (size_t k = 0; k < nv_inf; ++k) {
-                        const float ax = (sd.ext_accel.size() == vel1.size()) ? sd.ext_accel[3 * k] : 0.0f;
-                        const float rx = std::clamp(vel1[3 * k] - ax, 1e-5f, 1.0f);
+                    for (size_t vi = 0; vi < nv_inf; ++vi) {
+                        const float ax = (sd.ext_accel.size() == vel1.size()) ? sd.ext_accel[3 * vi] : 0.0f;
+                        const float rx = std::clamp(vel1[3 * vi] - ax, 1e-5f, 1.0f);
                         const float d = std::max(0.0f, -std::log(rx));
-                        sd.ext_drag[k] = d;
+                        sd.ext_drag[vi] = d;
                         if (d > 1e-5f) any_drag = true;
                     }
                     if (!any_drag) sd.ext_drag.clear();
+                }
+            }
+            // For strands, replicate per-strand-point influences (wind, drag, turbulence) across each k-vertex ribbon/tube ring
+            if (sd.is_strand && sd.strand_ring_k > 1 && sd.strand_orig_pts > 0) {
+                const int rk = sd.strand_ring_k;
+                if (sd.ext_accel.size() == sd.strand_orig_pts * 3) {
+                    std::vector<float> rep(sd.num_verts * 3);
+                    for (size_t p = 0; p < sd.strand_orig_pts; ++p) {
+                        for (int j = 0; j < rk; ++j) {
+                            size_t dst = (p * static_cast<size_t>(rk) + static_cast<size_t>(j)) * 3;
+                            rep[dst + 0] = sd.ext_accel[p * 3 + 0];
+                            rep[dst + 1] = sd.ext_accel[p * 3 + 1];
+                            rep[dst + 2] = sd.ext_accel[p * 3 + 2];
+                        }
+                    }
+                    sd.ext_accel.swap(rep);
+                }
+                if (sd.ext_drag.size() == sd.strand_orig_pts) {
+                    std::vector<float> rep(sd.num_verts);
+                    for (size_t p = 0; p < sd.strand_orig_pts; ++p) {
+                        for (int j = 0; j < rk; ++j) {
+                            rep[p * static_cast<size_t>(rk) + static_cast<size_t>(j)] = sd.ext_drag[p];
+                        }
+                    }
+                    sd.ext_drag.swap(rep);
+                }
+            }
+            // Apply local per-source damping on cloth, tet, and strand sources (zero CUDA Graph overhead!)
+            float src_damp = get_float(*src_obj, "damping", 0.0f);
+            if (src_damp > 1e-6f && sd.num_verts > 0) {
+                if (sd.ext_drag.size() != sd.num_verts) {
+                    sd.ext_drag.assign(sd.num_verts, src_damp);
+                } else {
+                    for (float& dv : sd.ext_drag) dv += src_damp;
                 }
             }
             if (kind != "tet") {
@@ -537,9 +731,12 @@ void nedo_solve_step(
 
     if (cloth_srcs.empty() && tet_srcs.empty()) return;
 
-    // Passthrough if solver is disabled
+        // Passthrough if solver is disabled
     if (!enable_solver) {
-        for (const auto& s : cloth_srcs) cloth_mesh->push_back(s.mesh);
+        for (const auto& s : cloth_srcs) {
+            if (s.is_strand) strand_geo->push_back(s.mesh);
+            else cloth_mesh->push_back(s.mesh);
+        }
         for (const auto& s : tet_srcs) tet_mesh->push_back(s.mesh);
         return;
     }
@@ -604,18 +801,33 @@ void nedo_solve_step(
         float damping_ratio = 0.0f;
         float max_distance = 0.0f;
         float break_distance = 0.0f;
+        float pressure_scale = 1.0f;
+        float pump_rate = 0.0f;
+        float rest_scale = 1.0f;
+        int strut_count = 256;
         bool enable = true;
         std::vector<int32_t> indices;
         std::vector<float> ratios;
         std::vector<float> weights;
         std::vector<float> targets; // optional dynamic pin targets OR attach target_geometry positions
         std::vector<int32_t> target_faces; // optional attach target_geometry triangulated faces
+        std::vector<float> strand_positions; // optional Bifrost strands endpoints for nedo_distance_constraint
     };
     auto match_mesh_to_source = [](const Bifrost::Object& gm, const auto& dom_srcs) -> int {
         auto gpos = Bifrost::Geometry::getDataGeoPropValues<float3>(gm, Bifrost::Geometry::sPointPosition);
         if (!gpos || gpos->empty()) return -1;
         float3 gp0 = (*gpos)[0];
         for (size_t si = 0; si < dom_srcs.size(); ++si) {
+            if (dom_srcs[si].is_strand) {
+                if (dom_srcs[si].strand_orig_pts != gpos->size()) continue;
+                auto spos = Bifrost::Geometry::getDataGeoPropValues<float3>(*dom_srcs[si].mesh, Bifrost::Geometry::sPointPosition);
+                if (spos && !spos->empty()) {
+                    float3 sp0 = (*spos)[0];
+                    float dx = gp0.x - sp0.x, dy = gp0.y - sp0.y, dz = gp0.z - sp0.z;
+                    if (dx * dx + dy * dy + dz * dz < 1e-4f) return static_cast<int>(si);
+                }
+                continue;
+            }
             if (dom_srcs[si].num_verts != gpos->size()) continue;
             auto spos = Bifrost::Geometry::getDataGeoPropValues<float3>(*dom_srcs[si].mesh, Bifrost::Geometry::sPointPosition);
             if (spos && !spos->empty()) {
@@ -651,10 +863,16 @@ void nedo_solve_step(
         cd.damping_ratio  = get_float(*co, "damping_ratio", 0.0f);
         if (cd.type == "stitch") {
             cd.max_distance = get_float_alt(*co, "stitch_radius", "max_distance", 1.0f);
+        } else if (cd.type == "distance") {
+            cd.max_distance = get_float_alt(*co, "search_radius", "max_distance", 2.0f);
         } else {
             cd.max_distance = get_float_alt(*co, "glue_radius", "max_distance", 0.0f);
         }
         cd.break_distance = get_float(*co, "break_distance", 0.0f);
+        cd.pressure_scale = get_float(*co, "pressure_scale", 1.0f);
+        cd.pump_rate      = get_float(*co, "pump_rate", 0.0f);
+        cd.rest_scale     = get_float(*co, "rest_scale", 1.0f);
+        cd.strut_count    = get_int(*co, "strut_count", 256);
         if (!extract_int_array(*co, "vertex_indices", cd.indices)) {
             extract_int_array(*co, "indices", cd.indices);
         }
@@ -663,7 +881,7 @@ void nedo_solve_step(
         }
         extract_float_array(*co, "weights", cd.weights);
 
-        if (cd.type == "pin" || cd.type == "attach") {
+        if (cd.type == "pin" || cd.type == "attach" || cd.type == "pressure" || cd.type == "struts") {
             // Optional visual `geometry` port + `component_tag` string: auto-resolve domain, source_index, and tag indices
             Amino::Ptr<Bifrost::Object> wired_geo;
             if (auto g_opt = co->getProperty<Amino::Ptr<Bifrost::Object>>(sv("geometry"))) {
@@ -696,7 +914,26 @@ void nedo_solve_step(
                     }
                 }
             }
-        } else if (cd.type == "glue" || (cd.type == "stitch" && cd.binding_mode == "Auto Proximity")) {
+        } else if (cd.type == "glue" || cd.type == "distance" || (cd.type == "stitch" && cd.binding_mode == "Auto Proximity")) {
+            // Optional Bifrost `strands` input on nedo_distance_constraint: extract 2-point segment endpoints
+            if (cd.type == "distance") {
+                if (auto st_opt = co->getProperty<Amino::Ptr<Bifrost::Object>>(sv("strands"))) {
+                    if (*st_opt) {
+                        auto spos = Bifrost::Geometry::getDataGeoPropValues<float3>(**st_opt, Bifrost::Geometry::sPointPosition);
+                        auto soff = Bifrost::Geometry::getDataGeoPropValues<Index>(**st_opt, Bifrost::Geometry::sStrandOffset);
+                        if (spos && soff && soff->size() >= 2) {
+                            for (size_t si = 0; si + 1 < soff->size(); ++si) {
+                                size_t s0 = (*soff)[si], s1 = (*soff)[si + 1];
+                                for (size_t pi = s0; pi + 1 < s1 && pi + 1 < spos->size(); ++pi) {
+                                    float3 a = (*spos)[pi], b = (*spos)[pi + 1];
+                                    cd.strand_positions.push_back(a.x); cd.strand_positions.push_back(a.y); cd.strand_positions.push_back(a.z);
+                                    cd.strand_positions.push_back(b.x); cd.strand_positions.push_back(b.y); cd.strand_positions.push_back(b.z);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Optional visual `geometry` fan-in port: match wired meshes against domain sources
             if (auto g_arr_opt = co->getProperty<Amino::Ptr<Amino::Array<Amino::Ptr<Bifrost::Object>>>>(sv("geometry"))) {
                 if (*g_arr_opt && !(*g_arr_opt)->empty()) {
@@ -735,6 +972,28 @@ void nedo_solve_step(
             }
         }
         cons_list.push_back(std::move(cd));
+    }
+
+    // Auto-inject dynamic root pin constraints for any make_nedo_strand sources with pin_roots=true
+    // Streaming live per-frame root positions lets an animated scalp/plane drive the hair roots automatically!
+    for (size_t si = 0; si < cloth_srcs.size(); ++si) {
+        if (cloth_srcs[si].is_strand && !cloth_srcs[si].strand_root_pins.empty()) {
+            ConstraintData rpin;
+            rpin.type = "pin";
+            rpin.domain = "cloth";
+            rpin.source_index = static_cast<int>(si);
+            rpin.indices = cloth_srcs[si].strand_root_pins;
+            rpin.targets.reserve(rpin.indices.size() * 3);
+            for (int32_t vi : rpin.indices) {
+                size_t b = static_cast<size_t>(vi) * 3;
+                if (b + 2 < cloth_srcs[si].positions.size()) {
+                    rpin.targets.push_back(cloth_srcs[si].positions[b + 0]);
+                    rpin.targets.push_back(cloth_srcs[si].positions[b + 1]);
+                    rpin.targets.push_back(cloth_srcs[si].positions[b + 2]);
+                }
+            }
+            cons_list.push_back(std::move(rpin));
+        }
     }
 
     // 4. Read solver settings (new artist-friendly names with backward-compatible legacy fallbacks)
@@ -777,6 +1036,10 @@ void nedo_solve_step(
     float cloth_stiff   = !enable_self ? 0.0f : get_float_alt(settings, "self_collision_stiffness", "cloth_contact_stiffness", 1000.0f);
     bool  cuda_graph    = get_bool(settings, "enable_cuda_graph", true);
     bool  mem_cache     = get_bool(settings, "enable_memory_cache", true);
+    bool  use_tf32      = get_bool(settings, "use_tf32", true);
+    bool  use_compile   = get_bool(settings, "use_torch_compile", false);
+    bool  det_mode      = get_bool(settings, "deterministic_mode", false);
+    std::string col_search_mode = get_string(settings, "collision_search_mode", "Standard (Spatial Hash)");
     std::string weights = get_string(settings, "weights_path", "");
 
     // 5. Compute deterministic topology + settings session_id (zero-allocation raw topology hashes)
@@ -800,6 +1063,13 @@ void nedo_solve_step(
         sid = fnv1a_update(sid, &c.damping_ratio, sizeof(c.damping_ratio));
         sid = fnv1a_update(sid, &c.max_distance, sizeof(c.max_distance));
         sid = fnv1a_update(sid, &c.break_distance, sizeof(c.break_distance));
+        // Note: pressure_scale and pump_rate are streamed live per frame (zero session reset)
+        sid = fnv1a_update(sid, &c.rest_scale, sizeof(c.rest_scale));
+        sid = fnv1a_update(sid, &c.strut_count, sizeof(c.strut_count));
+        if (!c.strand_positions.empty()) {
+            size_t sn = c.strand_positions.size();
+            sid = fnv1a_update(sid, &sn, sizeof(sn));
+        }
         bool has_w = !c.weights.empty();
         sid = fnv1a_update(sid, &has_w, sizeof(has_w));
         if (c.type == "attach" && !c.target_faces.empty()) {
@@ -827,6 +1097,10 @@ void nedo_solve_step(
     sid = fnv1a_update(sid, &cloth_rad, sizeof(cloth_rad));
     sid = fnv1a_update(sid, &cloth_stiff, sizeof(cloth_stiff));
     sid = fnv1a_update(sid, &cuda_graph, sizeof(cuda_graph));
+    sid = fnv1a_update(sid, &use_tf32, sizeof(use_tf32));
+    sid = fnv1a_update(sid, &use_compile, sizeof(use_compile));
+    sid = fnv1a_update(sid, &det_mode, sizeof(det_mode));
+    sid = fnv1a_str(sid, col_search_mode);
     sid = fnv1a_str(sid, weights);
     sid = fnv1a_update(sid, &has_col_friction, sizeof(has_col_friction));
     if (has_col_friction) sid = fnv1a_update(sid, &col_friction, sizeof(col_friction));
@@ -837,7 +1111,11 @@ void nedo_solve_step(
         sid = fnv1a_str(sid, tear_mode);
         int s_start = get_int(*s.wrapper, "start_frame", start_frame);
         ClothMatParams cm = resolve_cloth_material(*s.wrapper, has_col_friction, col_friction);
-        float m[8] = {
+        bool en_pl = get_bool(*s.wrapper, "enable_plasticity", false);
+        float yt_pl = get_float(*s.wrapper, "yield_threshold", 0.15f);
+        float rt_pl = get_float(*s.wrapper, "plastic_rate", 0.25f);
+        float ms_pl = get_float(*s.wrapper, "max_plastic_strain", 0.5f);
+        float m[12] = {
             cm.density,
             cm.tri_ke,
             cm.tri_ka,
@@ -846,6 +1124,10 @@ void nedo_solve_step(
             cm.self_friction,
             en_tear ? tear_th : -1.0f,
             static_cast<float>(s_start),
+            en_pl ? 1.0f : 0.0f,
+            yt_pl,
+            rt_pl,
+            ms_pl,
         };
         sid = fnv1a_update(sid, m, sizeof(m));
     }
@@ -853,7 +1135,11 @@ void nedo_solve_step(
         int s_start = get_int(*s.wrapper, "start_frame", start_frame);
         bool surf_only = get_bool(*s.wrapper, "surface_only_output", false);
         TetMatParams tm = resolve_tet_material(*s.wrapper, has_col_friction, col_friction);
-        float m[7] = {
+        bool en_pl = get_bool(*s.wrapper, "enable_plasticity", false);
+        float yt_pl = get_float(*s.wrapper, "yield_threshold", 0.15f);
+        float rt_pl = get_float(*s.wrapper, "plastic_rate", 0.25f);
+        float ms_pl = get_float(*s.wrapper, "max_plastic_strain", 0.5f);
+        float m[11] = {
             tm.density,
             tm.young_modulus,
             tm.poisson_ratio,
@@ -861,6 +1147,10 @@ void nedo_solve_step(
             tm.self_friction,
             static_cast<float>(s_start),
             surf_only ? 1.0f : 0.0f,
+            en_pl ? 1.0f : 0.0f,
+            yt_pl,
+            rt_pl,
+            ms_pl,
         };
         sid = fnv1a_update(sid, m, sizeof(m));
     }
@@ -946,6 +1236,10 @@ void nedo_solve_step(
            << "\"cloth_contact_stiffness\":" << cloth_stiff << ","
            << "\"enable_cuda_graph\":" << (cuda_graph ? "true" : "false") << ","
            << "\"enable_memory_cache\":" << (mem_cache ? "true" : "false") << ","
+           << "\"use_tf32\":" << (use_tf32 ? "true" : "false") << ","
+           << "\"use_torch_compile\":" << (use_compile ? "true" : "false") << ","
+           << "\"deterministic_mode\":" << (det_mode ? "true" : "false") << ","
+           << "\"collision_search_mode\":\"" << json_escape(col_search_mode) << "\","
            << "\"weights_path\":\"" << json_escape(weights) << "\""
            << "},\"cloth_sources\":[";
 
@@ -958,6 +1252,10 @@ void nedo_solve_step(
                << "\"tear_mode\":\"" << json_escape(get_string(*s.wrapper, "tear_mode", "Triangle Erosion")) << "\","
                << "\"tear_threshold\":" << get_float_alt(*s.wrapper, "tear_stretch", "tear_threshold", 1.35f) << ","
                << "\"start_frame\":" << get_int(*s.wrapper, "start_frame", start_frame) << ","
+               << "\"enable_plasticity\":" << (get_bool(*s.wrapper, "enable_plasticity", false) ? "true" : "false") << ","
+               << "\"yield_threshold\":" << get_float(*s.wrapper, "yield_threshold", 0.15f) << ","
+               << "\"plastic_rate\":" << get_float(*s.wrapper, "plastic_rate", 0.25f) << ","
+               << "\"max_plastic_strain\":" << get_float(*s.wrapper, "max_plastic_strain", 0.5f) << ","
                << "\"material\":{"
                << "\"density\":" << cm.density << ","
                << "\"tri_ke\":" << cm.tri_ke << ","
@@ -990,6 +1288,10 @@ void nedo_solve_step(
             bool surf_only = get_bool(*s.wrapper, "surface_only_output", false);
             mj << "{\"start_frame\":" << get_int(*s.wrapper, "start_frame", start_frame) << ","
                << "\"surface_only_output\":" << (surf_only ? "true" : "false") << ","
+               << "\"enable_plasticity\":" << (get_bool(*s.wrapper, "enable_plasticity", false) ? "true" : "false") << ","
+               << "\"yield_threshold\":" << get_float(*s.wrapper, "yield_threshold", 0.15f) << ","
+               << "\"plastic_rate\":" << get_float(*s.wrapper, "plastic_rate", 0.25f) << ","
+               << "\"max_plastic_strain\":" << get_float(*s.wrapper, "max_plastic_strain", 0.5f) << ","
                << "\"material\":{"
                << "\"density\":" << tm.density << ","
                << "\"young_modulus\":" << tm.young_modulus << ","
@@ -1028,6 +1330,10 @@ void nedo_solve_step(
                << "\"damping_ratio\":" << c.damping_ratio << ","
                << "\"max_distance\":" << c.max_distance << ","
                << "\"break_distance\":" << c.break_distance << ","
+               << "\"pressure_scale\":" << c.pressure_scale << ","
+               << "\"pump_rate\":" << c.pump_rate << ","
+               << "\"rest_scale\":" << c.rest_scale << ","
+               << "\"strut_count\":" << c.strut_count << ","
                << "\"enable\":true}";
             if (!c.indices.empty()) {
                 if (c.type == "stitch" && (c.indices.size() % 3 == 0) && !c.ratios.empty()) {
@@ -1049,6 +1355,9 @@ void nedo_solve_step(
                 if (!c.target_faces.empty()) {
                     init_blobs.push_back({"constraint_" + std::to_string(ci) + "_target_faces", "int32", {static_cast<int64_t>(c.target_faces.size() / 3), 3}, c.target_faces.data(), c.target_faces.size() * sizeof(int32_t)});
                 }
+            }
+            if (c.type == "distance" && !c.strand_positions.empty()) {
+                init_blobs.push_back({"constraint_" + std::to_string(ci) + "_strand_positions", "float32", {static_cast<int64_t>(c.strand_positions.size() / 3), 3}, c.strand_positions.data(), c.strand_positions.size() * sizeof(float)});
             }
         }
         mj << "]}";
@@ -1152,6 +1461,19 @@ void nedo_solve_step(
         if (!s.tear_weights.empty()) {
             step_blobs.push_back({"cloth_" + std::to_string(i) + "_tear_weights", "float32", {static_cast<int64_t>(s.tear_weights.size())}, s.tear_weights.data(), s.tear_weights.size() * sizeof(float)});
         }
+    }
+
+    std::vector<float> step_pressure_scales;
+    std::vector<float> step_pressure_rates;
+    for (const auto& c : cons_list) {
+        if (c.type == "pressure" && c.domain == "cloth") {
+            step_pressure_scales.push_back(c.pressure_scale);
+            step_pressure_rates.push_back(c.pump_rate);
+        }
+    }
+    if (!step_pressure_scales.empty()) {
+        step_blobs.push_back({"pressure_scales", "float32", {static_cast<int64_t>(step_pressure_scales.size())}, step_pressure_scales.data(), step_pressure_scales.size() * sizeof(float)});
+        step_blobs.push_back({"pressure_pump_rates", "float32", {static_cast<int64_t>(step_pressure_rates.size())}, step_pressure_rates.data(), step_pressure_rates.size() * sizeof(float)});
     }
 
     std::ostringstream sj;
@@ -1348,6 +1670,19 @@ void nedo_solve_step(
                     if (nv > 0) std::memcpy(vdst.data(), resp.velocities.data() + cursor, nv * sizeof(float3));
                 }
             }
+            // Cache live simulated pos & vel for next-frame live modulate_influence evaluation
+            if (!surf_tet && nv == s.orig_num_pts && nv > 0) {
+                PrevMeshState st;
+                st.pos.assign(resp.positions.begin() + cursor, resp.positions.begin() + cursor + nv * 3);
+                if (cursor + nv * 3 <= resp.velocities.size()) {
+                    st.vel.assign(resp.velocities.begin() + cursor, resp.velocities.begin() + cursor + nv * 3);
+                } else {
+                    st.vel.assign(nv * 3, 0.0f);
+                }
+                std::lock_guard<std::mutex> lk(prev_state_cache().mu);
+                prev_state_cache().entries[make_prev_state_key(s.orig_src_idx, s.orig_mesh_idx, s.orig_num_pts)] = std::move(st);
+                prev_state_cache().last_frame = frame;
+            }
             if (dyn_cloth || surf_tet) {
                 size_t nf = dyn_cloth ? resp.cloth_face_counts[idx] : resp.tet_face_counts[idx];
                 const auto& src_faces = dyn_cloth ? resp.faces : resp.tet_faces;
@@ -1424,7 +1759,155 @@ void nedo_solve_step(
         return Amino::Ptr<Bifrost::Object>(std::move(out_obj));
     };
 
-    for (size_t i = 0; i < cloth_srcs.size(); ++i) cloth_mesh->push_back(write_mesh(cloth_srcs[i], i, true));
+    for (size_t i = 0; i < cloth_srcs.size(); ++i) {
+        if (cloth_srcs[i].is_strand) {
+            // Reconstruct centerline Bifrost strands by averaging each k-vertex ribbon/tube ring
+            const auto& s = cloth_srcs[i];
+            size_t nv = s.num_verts;
+            int k = std::max(1, s.strand_ring_k);
+            size_t n_pts = s.strand_orig_pts;
+            auto out_st = Bifrost::createObject();
+            auto sp_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+            sp_arr->resize(n_pts);
+            if (cursor + nv * 3 <= resp.positions.size() && nv == n_pts * static_cast<size_t>(k)) {
+                const float inv_k = 1.0f / static_cast<float>(k);
+                for (size_t p = 0; p < n_pts; ++p) {
+                    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+                    for (int j = 0; j < k; ++j) {
+                        size_t base = cursor + (p * static_cast<size_t>(k) + static_cast<size_t>(j)) * 3;
+                        sx += resp.positions[base + 0];
+                        sy += resp.positions[base + 1];
+                        sz += resp.positions[base + 2];
+                    }
+                    (*sp_arr)[p] = float3{sx * inv_k, sy * inv_k, sz * inv_k};
+                }
+                // Cache live ring-averaged strand pos & vel for next-frame live modulate_influence evaluation
+                PrevMeshState st;
+                st.pos.resize(n_pts * 3);
+                st.vel.assign(n_pts * 3, 0.0f);
+                for (size_t p = 0; p < n_pts; ++p) {
+                    st.pos[p * 3 + 0] = (*sp_arr)[p].x;
+                    st.pos[p * 3 + 1] = (*sp_arr)[p].y;
+                    st.pos[p * 3 + 2] = (*sp_arr)[p].z;
+                    if (cursor + nv * 3 <= resp.velocities.size()) {
+                        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+                        for (int j = 0; j < k; ++j) {
+                            size_t base = cursor + (p * static_cast<size_t>(k) + static_cast<size_t>(j)) * 3;
+                            vx += resp.velocities[base + 0];
+                            vy += resp.velocities[base + 1];
+                            vz += resp.velocities[base + 2];
+                        }
+                        st.vel[p * 3 + 0] = vx * inv_k;
+                        st.vel[p * 3 + 1] = vy * inv_k;
+                        st.vel[p * 3 + 2] = vz * inv_k;
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(prev_state_cache().mu);
+                    prev_state_cache().entries[make_prev_state_key(s.orig_src_idx, s.orig_mesh_idx, s.orig_num_pts)] = std::move(st);
+                    prev_state_cache().last_frame = frame;
+                }
+            }
+            // Compute per-point tangent & normal (required by Bifrost set_strand_shape Tube mode)
+            auto tan_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+            auto nrm_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+            tan_arr->resize(n_pts, float3{0.0f, -1.0f, 0.0f});
+            nrm_arr->resize(n_pts, float3{1.0f, 0.0f, 0.0f});
+            for (size_t si = 0; si + 1 < s.strand_orig_offsets.size(); ++si) {
+                size_t s0 = s.strand_orig_offsets[si];
+                size_t s1 = s.strand_orig_offsets[si + 1];
+                if (s1 <= s0 + 1 || s1 > n_pts) continue;
+                float3 prev_n{1.0f, 0.0f, 0.0f};
+                for (size_t p = s0; p < s1; ++p) {
+                    float3 a = (p == s0) ? (*sp_arr)[p] : (*sp_arr)[p - 1];
+                    float3 b = (p + 1 == s1) ? (*sp_arr)[p] : (*sp_arr)[p + 1];
+                    float3 t{b.x - a.x, b.y - a.y, b.z - a.z};
+                    float tl = std::sqrt(t.x * t.x + t.y * t.y + t.z * t.z);
+                    if (tl > 1e-6f) { t.x /= tl; t.y /= tl; t.z /= tl; }
+                    else { t = float3{0.0f, -1.0f, 0.0f}; }
+                    (*tan_arr)[p] = t;
+                    if (p == s0) {
+                        prev_n = (std::abs(t.x) < 0.9f) ? float3{1.0f, 0.0f, 0.0f} : float3{0.0f, 1.0f, 0.0f};
+                    }
+                    float dot_tn = prev_n.x * t.x + prev_n.y * t.y + prev_n.z * t.z;
+                    float3 n{prev_n.x - t.x * dot_tn, prev_n.y - t.y * dot_tn, prev_n.z - t.z * dot_tn};
+                    float nl = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+                    if (nl > 1e-6f) { n.x /= nl; n.y /= nl; n.z /= nl; }
+                    else { n = float3{1.0f, 0.0f, 0.0f}; }
+                    (*nrm_arr)[p] = n;
+                    prev_n = n;
+                }
+            }
+            auto so_arr = Amino::newMutablePtr<Amino::Array<Index>>();
+            so_arr->assign(s.strand_orig_offsets.begin(), s.strand_orig_offsets.end());
+            Bifrost::Geometry::populateStrand(
+                Amino::Ptr<Amino::Array<float3>>(std::move(sp_arr)),
+                Amino::Ptr<Amino::Array<Index>>(std::move(so_arr)),
+                *out_st);
+            auto sz_arr = Amino::newMutablePtr<Amino::Array<float>>();
+            sz_arr->resize(n_pts, std::max(s.ribbon_width, 0.1f));
+            set_point_prop_f(*out_st, "point_size", std::move(sz_arr));
+            set_point_prop_f3(*out_st, "point_tangent", std::move(tan_arr));
+            set_point_prop_f3(*out_st, "point_normal", std::move(nrm_arr));
+
+            if (visual_diag && diag_vert_cursor + nv <= all_diag_vals.size() && nv == n_pts * static_cast<size_t>(k)) {
+                auto val_arr = Amino::newMutablePtr<Amino::Array<float>>();
+                auto color_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+                val_arr->resize(n_pts);
+                color_arr->resize(n_pts);
+                const float inv_k = 1.0f / static_cast<float>(k);
+                const float inv_max = 1.0f / std::max(diag_scale_max, 1e-6f);
+                for (size_t p = 0; p < n_pts; ++p) {
+                    float sum_v = 0.0f;
+                    for (int j = 0; j < k; ++j) {
+                        sum_v += all_diag_vals[diag_vert_cursor + p * static_cast<size_t>(k) + static_cast<size_t>(j)];
+                    }
+                    float v = sum_v * inv_k;
+                    (*val_arr)[p] = v;
+                    (*color_arr)[p] = heatmap_rgb(v * inv_max);
+                }
+                set_point_prop_f(*out_st, diag_prop_name, std::move(val_arr));
+                set_point_prop_f3(*out_st, "point_color", std::move(color_arr));
+                strand_geo->push_back(Amino::Ptr<Bifrost::Object>(std::move(out_st)));
+
+                // Emit the actual simulated 3D Ribbon Strip / Cable Tube proxy mesh into diagnostic_geo
+                // so artists can visually inspect exact ribbon_width, profile shape, and contact hotspots!
+                auto diag_mesh = Bifrost::createObject();
+                auto mp_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+                mp_arr->resize(nv);
+                if (cursor + nv * 3 <= resp.positions.size()) {
+                    std::memcpy(mp_arr->data(), resp.positions.data() + cursor, nv * sizeof(float3));
+                }
+                size_t nf = s.faces.size() / 3;
+                auto fo_arr = Amino::newMutablePtr<Amino::Array<Index>>();
+                fo_arr->resize(nf + 1);
+                for (size_t fi = 0; fi <= nf; ++fi) (*fo_arr)[fi] = static_cast<Index>(fi * 3);
+                auto fv_arr = Amino::newMutablePtr<Amino::Array<Index>>();
+                fv_arr->resize(nf * 3);
+                for (size_t fi = 0; fi < nf * 3; ++fi) (*fv_arr)[fi] = static_cast<Index>(s.faces[fi]);
+                Bifrost::Geometry::populateMesh(
+                    Amino::Ptr<Amino::Array<float3>>(std::move(mp_arr)),
+                    Amino::Ptr<Amino::Array<Index>>(std::move(fv_arr)),
+                    Amino::Ptr<Amino::Array<Index>>(std::move(fo_arr)),
+                    *diag_mesh);
+                auto mcol_arr = Amino::newMutablePtr<Amino::Array<float3>>();
+                mcol_arr->resize(nv);
+                for (size_t v = 0; v < nv; ++v) {
+                    (*mcol_arr)[v] = heatmap_rgb(all_diag_vals[diag_vert_cursor + v] * inv_max);
+                }
+                set_point_prop_f3(*diag_mesh, "nedo_diag_color", std::move(mcol_arr));
+                stamp_scalar_metrics(*diag_mesh);
+                diagnostic_geo->push_back(Amino::Ptr<Bifrost::Object>(std::move(diag_mesh)));
+                diag_vert_cursor += nv;
+            } else {
+                strand_geo->push_back(Amino::Ptr<Bifrost::Object>(std::move(out_st)));
+                if (visual_diag && diag_vert_cursor + nv <= all_diag_vals.size()) diag_vert_cursor += nv;
+            }
+            cursor += nv * 3;
+        } else {
+            cloth_mesh->push_back(write_mesh(cloth_srcs[i], i, true));
+        }
+    }
     for (size_t i = 0; i < tet_srcs.size(); ++i) tet_mesh->push_back(write_mesh(tet_srcs[i], i, false));
 
     // Emit live 2-point Bifrost strands for intact glue/stitch/attach bonds when in Constraint Tension mode
@@ -1583,6 +2066,95 @@ void nedo_tetrahedralize_mesh(
     tet_indices->resize(entry.tet_indices.size());
     for (size_t i = 0; i < entry.tet_indices.size(); ++i) {
         (*tet_indices)[i] = entry.tet_indices[i];
+    }
+}
+
+void nedo_prepare_influence_sources(
+    const Amino::Array<Amino::Ptr<Bifrost::Object>>& sources,
+    const Amino::Array<Amino::Ptr<Bifrost::Object>>& influences,
+    float frame,
+    const Bifrost::Object& settings,
+    Amino::MutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>& out_sources
+) {
+    out_sources = Amino::newMutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>();
+    out_sources->reserve(sources.size());
+
+    int start_frame = get_int_alt(settings, "start_frame", "master_start_frame", 1);
+    bool at_start = (frame <= static_cast<float>(start_frame) + 1e-4f);
+    if (at_start) {
+        std::lock_guard<std::mutex> lk(prev_state_cache().mu);
+        prev_state_cache().entries.clear();
+        prev_state_cache().last_frame = -1e9f;
+    }
+
+    // Zero-overhead passthrough when no influences are connected
+    if (influences.empty()) {
+        for (size_t i = 0; i < sources.size(); ++i) {
+            out_sources->push_back(sources[i]);
+        }
+        return;
+    }
+
+    float s_scale = get_float(settings, "scene_units_in_meters", 0.01f);
+    if (s_scale <= 0.0f) s_scale = 0.01f;
+
+    std::lock_guard<std::mutex> lk(prev_state_cache().mu);
+    for (size_t si = 0; si < sources.size(); ++si) {
+        const auto& src_obj = sources[si];
+        if (!src_obj) {
+            out_sources->push_back(src_obj);
+            continue;
+        }
+        auto meshes = unwrap_geometries(src_obj);
+        if (meshes.empty()) {
+            out_sources->push_back(src_obj);
+            continue;
+        }
+        auto new_geo_arr = Amino::newMutablePtr<Amino::Array<Amino::Ptr<Bifrost::Object>>>();
+        new_geo_arr->reserve(meshes.size());
+
+        for (size_t mi = 0; mi < meshes.size(); ++mi) {
+            const auto& m = meshes[mi];
+            auto rest_pos = Bifrost::Geometry::getDataGeoPropValues<float3>(*m, Bifrost::Geometry::sPointPosition);
+            if (!rest_pos || rest_pos->empty()) {
+                new_geo_arr->push_back(m);
+                continue;
+            }
+            size_t n_pts = rest_pos->size();
+            auto live_pos = Amino::newMutablePtr<Amino::Array<float3>>();
+            auto live_vel = Amino::newMutablePtr<Amino::Array<float3>>();
+            live_pos->resize(n_pts);
+            live_vel->resize(n_pts, float3{0.0f, 0.0f, 0.0f});
+
+            auto it = prev_state_cache().entries.find(make_prev_state_key(si, mi, n_pts));
+            if (!at_start && it != prev_state_cache().entries.end() && it->second.pos.size() == n_pts * 3) {
+                std::memcpy(live_pos->data(), it->second.pos.data(), n_pts * sizeof(float3));
+                if (it->second.vel.size() == n_pts * 3) {
+                    // Convert Maya scene units/s (cm/s) -> SI m/s so Bifrost influences (wind/drag/modulate) match solver units
+                    for (size_t p = 0; p < n_pts; ++p) {
+                        (*live_vel)[p] = float3{
+                            it->second.vel[p * 3 + 0] * s_scale,
+                            it->second.vel[p * 3 + 1] * s_scale,
+                            it->second.vel[p * 3 + 2] * s_scale
+                        };
+                    }
+                }
+            } else {
+                std::memcpy(live_pos->data(), rest_pos->data(), n_pts * sizeof(float3));
+            }
+
+            // Clone mesh header (copy-on-write) and attach live pos/vel WITHOUT touching original point_position
+            Amino::Ptr<Bifrost::Object> m_ref = m;
+            auto m_mut = m_ref.toMutable();
+            m_mut->setProperty(sv("nedo_live_position"), Amino::Ptr<Amino::Array<float3>>(std::move(live_pos)));
+            m_mut->setProperty(sv("nedo_live_velocity"), Amino::Ptr<Amino::Array<float3>>(std::move(live_vel)));
+            new_geo_arr->push_back(Amino::Ptr<Bifrost::Object>(std::move(m_mut)));
+        }
+
+        Amino::Ptr<Bifrost::Object> s_ref = src_obj;
+        auto s_mut = s_ref.toMutable();
+        s_mut->setProperty(sv("geometry"), Amino::Ptr<Amino::Array<Amino::Ptr<Bifrost::Object>>>(std::move(new_geo_arr)));
+        out_sources->push_back(Amino::Ptr<Bifrost::Object>(std::move(s_mut)));
     }
 }
 

@@ -26,7 +26,7 @@
                 {
                     "metaName": "UILayout",
                     "metaType": "string",
-                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"port\": \"tet_indices\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"volume_preservation\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stiffness_weights\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    },\n                    {\n                        \"port\": \"surface_only_output\"\n                    }\n                ],\n                \"unique_id\": 4\n            }\n        ]\n    }\n}\n"
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"geometry\"\n            },\n            {\n                \"port\": \"tet_indices\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stiffness\"\n                    },\n                    {\n                        \"port\": \"volume_preservation\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    },\n                    {\n                        \"port\": \"damping\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Plasticity\",\n                \"items\": [\n                    {\n                        \"port\": \"enable_plasticity\"\n                    },\n                    {\n                        \"port\": \"yield_threshold\"\n                    },\n                    {\n                        \"port\": \"plastic_rate\"\n                    },\n                    {\n                        \"port\": \"max_plastic_strain\"\n                    }\n                ],\n                \"unique_id\": 3\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Weight Maps\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_weights\"\n                    },\n                    {\n                        \"port\": \"stiffness_weights\"\n                    }\n                ],\n                \"unique_id\": 4\n            },\n            {\n                \"expanded\": false,\n                \"group\": \"Advanced\",\n                \"items\": [\n                    {\n                        \"port\": \"rest_positions\"\n                    },\n                    {\n                        \"port\": \"surface_only_output\"\n                    }\n                ],\n                \"unique_id\": 5\n            }\n        ]\n    }\n}\n"
                 }
             ],
             "ports": [
@@ -144,6 +144,84 @@
                     ]
                 },
                 {
+                    "portName": "damping",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "enable_plasticity",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "false"
+                },
+                {
+                    "portName": "yield_threshold",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.15f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "plastic_rate",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.2f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.01"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "max_plastic_strain",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.5f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.05"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "2.0"
+                        }
+                    ]
+                },
+                {
                     "portName": "mass_weights",
                     "portDirection": "input",
                     "portType": "array<float>",
@@ -228,6 +306,26 @@
                 },
                 {
                     "nodeName": "sp_13",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_14",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_15",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_16",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_17",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_18",
                     "nodeType": "Core::Object::set_property"
                 },
                 {
@@ -316,7 +414,7 @@
                     "target": "sp_10.object"
                 },
                 {
-                    "source": ".mass_weights",
+                    "source": ".damping",
                     "target": "sp_10.value"
                 },
                 {
@@ -324,7 +422,7 @@
                     "target": "sp_11.object"
                 },
                 {
-                    "source": ".stiffness_weights",
+                    "source": ".enable_plasticity",
                     "target": "sp_11.value"
                 },
                 {
@@ -332,7 +430,7 @@
                     "target": "sp_12.object"
                 },
                 {
-                    "source": ".rest_positions",
+                    "source": ".yield_threshold",
                     "target": "sp_12.value"
                 },
                 {
@@ -340,11 +438,51 @@
                     "target": "sp_13.object"
                 },
                 {
-                    "source": ".surface_only_output",
+                    "source": ".plastic_rate",
                     "target": "sp_13.value"
                 },
                 {
                     "source": "sp_13.out_object",
+                    "target": "sp_14.object"
+                },
+                {
+                    "source": ".max_plastic_strain",
+                    "target": "sp_14.value"
+                },
+                {
+                    "source": "sp_14.out_object",
+                    "target": "sp_15.object"
+                },
+                {
+                    "source": ".mass_weights",
+                    "target": "sp_15.value"
+                },
+                {
+                    "source": "sp_15.out_object",
+                    "target": "sp_16.object"
+                },
+                {
+                    "source": ".stiffness_weights",
+                    "target": "sp_16.value"
+                },
+                {
+                    "source": "sp_16.out_object",
+                    "target": "sp_17.object"
+                },
+                {
+                    "source": ".rest_positions",
+                    "target": "sp_17.value"
+                },
+                {
+                    "source": "sp_17.out_object",
+                    "target": "sp_18.object"
+                },
+                {
+                    "source": ".surface_only_output",
+                    "target": "sp_18.value"
+                },
+                {
+                    "source": "sp_18.out_object",
                     "target": "pack_arr.first.val0"
                 },
                 {
@@ -411,20 +549,45 @@
                 {
                     "valueName": "sp_10.key",
                     "valueType": "string",
-                    "value": "mass_weights"
+                    "value": "damping"
                 },
                 {
                     "valueName": "sp_11.key",
                     "valueType": "string",
-                    "value": "stiffness_weights"
+                    "value": "enable_plasticity"
                 },
                 {
                     "valueName": "sp_12.key",
                     "valueType": "string",
-                    "value": "rest_positions"
+                    "value": "yield_threshold"
                 },
                 {
                     "valueName": "sp_13.key",
+                    "valueType": "string",
+                    "value": "plastic_rate"
+                },
+                {
+                    "valueName": "sp_14.key",
+                    "valueType": "string",
+                    "value": "max_plastic_strain"
+                },
+                {
+                    "valueName": "sp_15.key",
+                    "valueType": "string",
+                    "value": "mass_weights"
+                },
+                {
+                    "valueName": "sp_16.key",
+                    "valueType": "string",
+                    "value": "stiffness_weights"
+                },
+                {
+                    "valueName": "sp_17.key",
+                    "valueType": "string",
+                    "value": "rest_positions"
+                },
+                {
+                    "valueName": "sp_18.key",
                     "valueType": "string",
                     "value": "surface_only_output"
                 }

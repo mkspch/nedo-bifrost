@@ -18,8 +18,9 @@ SECTIONS = [
     (
         "Sources, Colliders & Volumetric Meshing",
         [
-            ("make_nedo_cloth", "Cloth source with direct physical sliders (`mass_density`, `stretch_stiffness`, `area_stiffness`, `bend_stiffness`, `friction`), tearing, `initial_velocity`, `start_frame`, and paintable `Weight Maps`."),
-            ("make_nedo_tet", "Volumetric tetrahedral soft/rigid body source with direct stiffness/density sliders, `volume_preservation`, `initial_velocity`, `start_frame`, and paintable `Weight Maps`."),
+            ("make_nedo_cloth", "Cloth source with direct physical sliders (`mass_density`, `stretch_stiffness`, `area_stiffness`, `bend_stiffness`, `friction`), tearing, GPU elastoplasticity, `initial_velocity`, `start_frame`, and paintable `Weight Maps`."),
+            ("make_nedo_tet", "Volumetric tetrahedral soft/rigid body source with direct stiffness/density sliders, `volume_preservation`, GPU elastoplasticity, `surface_only_output`, `initial_velocity`, `start_frame`, and paintable `Weight Maps`."),
+            ("make_nedo_strand", "Hair, cable, and rope source wrapping Bifrost `strands` into thin ribbon strips or 3-sided prism tubes with automatic root pinning."),
             ("make_nedo_collider", "NeDO-focused collision obstacle node (`offset`, `friction`, `start_frame` / `end_frame`)."),
             ("tetrahedralize_mesh", "In-graph surface-to-volume tetrahedralizer (`fTetWild` / `VoxelCage` dropdown). Wrap in `compute_on_frame` for 0.0 ms/f after frame 1."),
         ],
@@ -29,8 +30,11 @@ SECTIONS = [
         [
             ("nedo_pin_constraint", "Hard vertex pins with optional animated `target_geometry`, `target_positions`, and animated CUDA-Graph `weights` release."),
             ("nedo_attach_constraint", "Soft spring attachment supporting `Closest Surface` and `Match Vertex (Goal)` (Input Mesh Attract) modes with mass-normalized Kelvin-Voigt `damping_ratio` and animated `weights`."),
-            ("nedo_stitch_constraint", "Garment seam stitching with `break_distance` tearing and animated procedural unzipping (`weights`)."),
-            ("nedo_glue_constraint", "Proximity vertex welding between two sources with `glue_radius`, `break_distance`, and animated peeling (`weights`)."),
+            ("nedo_stitch_constraint", "Garment seam stitching with `Auto Proximity` and `Manual Indices` modes, `break_distance` tearing, and animated procedural unzipping (`weights`)."),
+            ("nedo_glue_constraint", "Proximity vertex welding across sources (`All Sources (Auto)` or `Source Pair`) with `glue_radius`, `break_distance`, and animated peeling (`weights`)."),
+            ("nedo_pressure_constraint", "Closed-mesh internal air pressure and volume inflation/deflation (`pressure_scale`, `stiffness`) for balloons and inflatables."),
+            ("nedo_distance_constraint", "Spring distance constraints built from proximity on `geometry` or explicit Bifrost `strands`, with `rest_scale` and `break_distance`."),
+            ("nedo_struts_constraint", "Internal structural struts across closed cloth meshes (`strut_count`, `stiffness`, `break_distance`) for lightweight squishy shells."),
         ],
     ),
 ]
@@ -39,9 +43,9 @@ SECTIONS = [
 def main() -> None:
     OUT_MD.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = [
-        "# NeDO for Maya Bifrost — Node Reference",
+        "# NeDO for Maya Bifrost: Node Reference",
         "",
-        "Complete reference for all **10 `Simulation::NeDO` Bifrost nodes**, including native Maya 2027 / Bifrost 3.2.0.8 screenshots, reference material tables, collapsible UI groups, and parameter documentation.",
+        "Complete reference for all **14 `Simulation::NeDO` Bifrost nodes**, including native Maya 2027 screenshots, reference material tables, collapsible UI groups, and parameter documentation.",
         "",
         "![NeDO Nodes Overview](images/nedo_nodes_overview.png)",
         "",
@@ -52,7 +56,7 @@ def main() -> None:
     for sec_title, items in SECTIONS:
         lines.append(f"### {sec_title}")
         for name, blurb in items:
-            lines.append(f"- [`{name}`](#{name}) — {blurb}")
+            lines.append(f"- [`{name}`](#{name}): {blurb}")
         lines.append("")
 
     lines.append("---")

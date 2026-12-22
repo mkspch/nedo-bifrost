@@ -2,7 +2,7 @@
 
 Runs the **NeDO (Neural Deformable Optimizer)** GPU physics solver for cloth, stitched garment panels, and tetrahedral volumetric soft bodies (including coupled cloth + soft-body hybrid scenes).
 
-Connect one or more sources (`make_nedo_cloth`, `make_nedo_tet`), colliders (`make_nedo_collider` or native `Simulation::Common::collider`), optional Bifrost influences, constraints (`nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, `nedo_glue_constraint`), and a `nedo_solver_settings` node.
+Connect one or more sources (`make_nedo_cloth`, `make_nedo_tet`, `make_nedo_strand`), colliders (`make_nedo_collider` or native `Simulation::Common::collider`), optional Bifrost influences, constraints (`nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, `nedo_glue_constraint`, `nedo_pressure_constraint`, `nedo_distance_constraint`, `nedo_struts_constraint`), and a `nedo_solver_settings` node.
 
 > **Tips:**
 > - Set Maya's Time Slider playback speed to **Play every frame** for accurate sequential simulation.
@@ -14,7 +14,7 @@ Connect one or more sources (`make_nedo_cloth`, `make_nedo_tet`), colliders (`ma
 
 ### `sources`
 
-One or more cloth or soft-body source objects created by `make_nedo_cloth` or `make_nedo_tet`. Supports fan-in (connect multiple source nodes directly).
+One or more cloth, soft-body, or strand source objects created by `make_nedo_cloth`, `make_nedo_tet`, or `make_nedo_strand`. Supports fan-in (connect multiple source nodes directly).
 
 ### `colliders`
 
@@ -26,7 +26,7 @@ Optional native Bifrost influence nodes (such as `wind_influence`, `drag_influen
 
 ### `constraints`
 
-Optional constraint objects created by `nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, or `nedo_glue_constraint`. Supports fan-in.
+Optional constraint objects created by `nedo_pin_constraint`, `nedo_attach_constraint`, `nedo_stitch_constraint`, `nedo_glue_constraint`, `nedo_pressure_constraint`, `nedo_distance_constraint`, or `nedo_struts_constraint`. Supports fan-in.
 
 ### `settings`
 
@@ -41,6 +41,10 @@ An array of simulated polygon meshes corresponding to all active cloth sources, 
 ### `tet_mesh`
 
 An array of simulated volumetric meshes corresponding to all active tetrahedral soft-body sources, in connection order.
+
+### `strand_geo`
+
+An array of simulated Bifrost `strands` corresponding to all active `make_nedo_strand` sources (hair, cables, ropes), reconstructed directly from the solved ribbon or tube vertices. Connect to `output` or a Bifrost `terminal` node to render natively in Viewport 2.0.
 
 ### `diagnostic_geo`
 

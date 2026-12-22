@@ -34,7 +34,7 @@
                         {
                             "metaName": "quick_create",
                             "metaType": "string",
-                            "metaValue": "Simulation::NeDO::make_nedo_cloth;Simulation::NeDO::make_nedo_tet"
+                            "metaValue": "Simulation::NeDO::make_nedo_cloth;Simulation::NeDO::make_nedo_tet;Simulation::NeDO::make_nedo_strand"
                         }
                     ]
                 },
@@ -60,7 +60,7 @@
                         {
                             "metaName": "quick_create",
                             "metaType": "string",
-                            "metaValue": "Simulation::Influence::wind_influence;Simulation::Influence::drag_influence;Simulation::Influence::turbulence_influence;Simulation::Influence::gravity_influence;Simulation::Influence::ground_plane_influence"
+                            "metaValue": "Simulation::Influence::wind_influence;Simulation::Influence::drag_influence;Simulation::Influence::turbulence_influence;Simulation::Influence::modulate_influence;Simulation::Influence::mask_influence;Simulation::Influence::gravity_influence;Simulation::Influence::ground_plane_influence"
                         }
                     ]
                 },
@@ -73,7 +73,7 @@
                         {
                             "metaName": "quick_create",
                             "metaType": "string",
-                            "metaValue": "Simulation::NeDO::nedo_pin_constraint;Simulation::NeDO::nedo_attach_constraint;Simulation::NeDO::nedo_stitch_constraint;Simulation::NeDO::nedo_glue_constraint"
+                            "metaValue": "Simulation::NeDO::nedo_pin_constraint;Simulation::NeDO::nedo_attach_constraint;Simulation::NeDO::nedo_stitch_constraint;Simulation::NeDO::nedo_glue_constraint;Simulation::NeDO::nedo_pressure_constraint;Simulation::NeDO::nedo_distance_constraint;Simulation::NeDO::nedo_struts_constraint"
                         }
                     ]
                 },
@@ -101,6 +101,11 @@
                     "portType": "array<Object>"
                 },
                 {
+                    "portName": "strand_geo",
+                    "portDirection": "output",
+                    "portType": "array<Object>"
+                },
+                {
                     "portName": "diagnostic_geo",
                     "portDirection": "output",
                     "portType": "array<Object>"
@@ -122,6 +127,16 @@
                         },
                         {
                             "portName": "time",
+                            "portDirection": "input",
+                            "portType": "float"
+                        },
+                        {
+                            "portName": "dt",
+                            "portDirection": "input",
+                            "portType": "float"
+                        },
+                        {
+                            "portName": "fps",
                             "portDirection": "input",
                             "portType": "float"
                         },
@@ -156,6 +171,16 @@
                                     "portType": "float"
                                 },
                                 {
+                                    "portName": "dt",
+                                    "portDirection": "input",
+                                    "portType": "float"
+                                },
+                                {
+                                    "portName": "fps",
+                                    "portDirection": "input",
+                                    "portType": "float"
+                                },
+                                {
                                     "portName": "settings",
                                     "portDirection": "input",
                                     "portType": "Object"
@@ -168,23 +193,27 @@
                             ],
                             "compoundNodes": [
                                 {
-                                    "nodeName": "get_pos",
-                                    "nodeType": "Geometry::Properties::get_point_position"
-                                },
-                                {
-                                    "nodeName": "zero_vel",
-                                    "nodeType": "Core::Math::multiply",
-                                    "multiInPortNames": [
-                                        "pos",
-                                        "zero"
-                                    ]
+                                    "nodeName": "vec3_type",
+                                    "valueType": "array<Math::float3>"
                                 },
                                 {
                                     "nodeName": "zero_vec3",
                                     "valueType": "Math::float3"
                                 },
                                 {
-                                    "nodeName": "init_vel",
+                                    "nodeName": "get_live_pos",
+                                    "nodeType": "Core::Object::get_property"
+                                },
+                                {
+                                    "nodeName": "get_live_vel",
+                                    "nodeType": "Core::Object::get_property"
+                                },
+                                {
+                                    "nodeName": "set_live_pos",
+                                    "nodeType": "Geometry::Properties::set_geo_property"
+                                },
+                                {
+                                    "nodeName": "set_live_vel",
                                     "nodeType": "Geometry::Properties::set_geo_property"
                                 },
                                 {
@@ -192,69 +221,57 @@
                                     "nodeType": "Simulation::Influence::Internal::apply_fields"
                                 },
                                 {
-                                    "nodeName": "vec3_type",
-                                    "valueType": "array<Math::float3>"
-                                },
-                                {
-                                    "nodeName": "get_vel",
+                                    "nodeName": "get_v_after",
                                     "nodeType": "Geometry::Properties::get_geo_property"
                                 },
                                 {
-                                    "nodeName": "set_accel",
-                                    "nodeType": "Core::Object::set_property"
-                                },
-                                {
-                                    "nodeName": "unit_vec3",
-                                    "valueType": "Math::float3"
-                                },
-                                {
-                                    "nodeName": "unit_vel",
-                                    "nodeType": "Core::Math::add",
-                                    "multiInPortNames": [
-                                        "z",
-                                        "u"
-                                    ]
-                                },
-                                {
-                                    "nodeName": "init_vel1",
-                                    "nodeType": "Geometry::Properties::set_geo_property"
-                                },
-                                {
-                                    "nodeName": "apply_fields1",
-                                    "nodeType": "Simulation::Influence::Internal::apply_fields"
-                                },
-                                {
-                                    "nodeName": "get_vel1",
-                                    "nodeType": "Geometry::Properties::get_geo_property"
-                                },
-                                {
-                                    "nodeName": "set_vel1",
+                                    "nodeName": "set_v_after",
                                     "nodeType": "Core::Object::set_property"
                                 }
                             ],
                             "connections": [
                                 {
                                     "source": ".mesh",
-                                    "target": "get_pos.geometry"
+                                    "target": "get_live_pos.object"
                                 },
                                 {
-                                    "source": "get_pos.point_position",
-                                    "target": "zero_vel.first.pos"
+                                    "source": "vec3_type.output",
+                                    "target": "get_live_pos.default_and_type"
                                 },
                                 {
                                     "source": ".mesh",
-                                    "target": "init_vel.geometry"
+                                    "target": "get_live_vel.object"
+                                },
+                                {
+                                    "source": "vec3_type.output",
+                                    "target": "get_live_vel.default_and_type"
+                                },
+                                {
+                                    "source": ".mesh",
+                                    "target": "set_live_pos.geometry"
                                 },
                                 {
                                     "source": "zero_vec3.output",
-                                    "target": "init_vel.default"
+                                    "target": "set_live_pos.default"
                                 },
                                 {
-                                    "source": "zero_vel.output",
-                                    "target": "init_vel.data"
+                                    "source": "get_live_pos.value",
+                                    "target": "set_live_pos.data"
                                 },
                                 {
-                                    "source": "init_vel.out_geometry",
+                                    "source": "set_live_pos.out_geometry",
+                                    "target": "set_live_vel.geometry"
+                                },
+                                {
+                                    "source": "zero_vec3.output",
+                                    "target": "set_live_vel.default"
+                                },
+                                {
+                                    "source": "get_live_vel.value",
+                                    "target": "set_live_vel.data"
+                                },
+                                {
+                                    "source": "set_live_vel.out_geometry",
                                     "target": "apply_fields.body"
                                 },
                                 {
@@ -266,146 +283,74 @@
                                     "target": "apply_fields.time"
                                 },
                                 {
+                                    "source": ".dt",
+                                    "target": "apply_fields.time_step"
+                                },
+                                {
                                     "source": ".settings",
                                     "target": "apply_fields.settings"
                                 },
                                 {
                                     "source": "apply_fields.out_body",
-                                    "target": "get_vel.geometry"
+                                    "target": "get_v_after.geometry"
                                 },
                                 {
                                     "source": "vec3_type.output",
-                                    "target": "get_vel.type"
+                                    "target": "get_v_after.type"
                                 },
                                 {
                                     "source": ".mesh",
-                                    "target": "set_accel.object"
+                                    "target": "set_v_after.object"
                                 },
                                 {
-                                    "source": "get_vel.data",
-                                    "target": "set_accel.value"
+                                    "source": "get_v_after.data",
+                                    "target": "set_v_after.value"
                                 },
                                 {
-                                    "source": "set_accel.out_object",
-                                    "target": "set_vel1.object"
-                                },
-                                {
-                                    "source": "zero_vel.output",
-                                    "target": "unit_vel.first.z"
-                                },
-                                {
-                                    "source": "unit_vec3.output",
-                                    "target": "unit_vel.first.u"
-                                },
-                                {
-                                    "source": ".mesh",
-                                    "target": "init_vel1.geometry"
-                                },
-                                {
-                                    "source": "unit_vec3.output",
-                                    "target": "init_vel1.default"
-                                },
-                                {
-                                    "source": "unit_vel.output",
-                                    "target": "init_vel1.data"
-                                },
-                                {
-                                    "source": "init_vel1.out_geometry",
-                                    "target": "apply_fields1.body"
-                                },
-                                {
-                                    "source": ".influences",
-                                    "target": "apply_fields1.fields"
-                                },
-                                {
-                                    "source": ".time",
-                                    "target": "apply_fields1.time"
-                                },
-                                {
-                                    "source": ".settings",
-                                    "target": "apply_fields1.settings"
-                                },
-                                {
-                                    "source": "apply_fields1.out_body",
-                                    "target": "get_vel1.geometry"
-                                },
-                                {
-                                    "source": "vec3_type.output",
-                                    "target": "get_vel1.type"
-                                },
-                                {
-                                    "source": "get_vel1.data",
-                                    "target": "set_vel1.value"
-                                },
-                                {
-                                    "source": "set_vel1.out_object",
+                                    "source": "set_v_after.out_object",
                                     "target": ".out_mesh"
                                 }
                             ],
                             "values": [
                                 {
-                                    "valueName": "zero_vel.first.zero",
-                                    "valueType": "float",
-                                    "value": "0.0f"
-                                },
-                                {
-                                    "valueName": "init_vel.property",
+                                    "valueName": "get_live_pos.key",
                                     "valueType": "string",
-                                    "value": "point_velocity"
+                                    "value": "nedo_live_position"
                                 },
                                 {
-                                    "valueName": "init_vel.target",
+                                    "valueName": "get_live_vel.key",
                                     "valueType": "string",
-                                    "value": "point_component"
+                                    "value": "nedo_live_velocity"
                                 },
                                 {
-                                    "valueName": "apply_fields.time_step",
-                                    "valueType": "float",
-                                    "value": "1.0f"
-                                },
-                                {
-                                    "valueName": "get_vel.property",
+                                    "valueName": "set_live_pos.property",
                                     "valueType": "string",
-                                    "value": "point_velocity"
+                                    "value": "point_position"
                                 },
                                 {
-                                    "valueName": "set_accel.key",
-                                    "valueType": "string",
-                                    "value": "nedo_external_acceleration"
-                                },
-                                {
-                                    "valueName": "unit_vec3.value",
-                                    "valueType": "Math::float3",
-                                    "value": {
-                                        "x": "1.0f",
-                                        "y": "0.0f",
-                                        "z": "0.0f"
-                                    }
-                                },
-                                {
-                                    "valueName": "init_vel1.property",
-                                    "valueType": "string",
-                                    "value": "point_velocity"
-                                },
-                                {
-                                    "valueName": "init_vel1.target",
+                                    "valueName": "set_live_pos.target",
                                     "valueType": "string",
                                     "value": "point_component"
                                 },
                                 {
-                                    "valueName": "apply_fields1.time_step",
-                                    "valueType": "float",
-                                    "value": "1.0f"
-                                },
-                                {
-                                    "valueName": "get_vel1.property",
+                                    "valueName": "set_live_vel.property",
                                     "valueType": "string",
                                     "value": "point_velocity"
                                 },
                                 {
-                                    "valueName": "set_vel1.key",
+                                    "valueName": "set_live_vel.target",
                                     "valueType": "string",
-                                    "value": "nedo_external_vel1"
+                                    "value": "point_component"
+                                },
+                                {
+                                    "valueName": "get_v_after.property",
+                                    "valueType": "string",
+                                    "value": "point_velocity"
+                                },
+                                {
+                                    "valueName": "set_v_after.key",
+                                    "valueType": "string",
+                                    "value": "nedo_external_v_after"
                                 }
                             ],
                             "forEachCompound": {
@@ -451,6 +396,14 @@
                         {
                             "source": ".time",
                             "target": "eval_meshes.time"
+                        },
+                        {
+                            "source": ".dt",
+                            "target": "eval_meshes.dt"
+                        },
+                        {
+                            "source": ".fps",
+                            "target": "eval_meshes.fps"
                         },
                         {
                             "source": ".settings",
@@ -576,6 +529,10 @@
                     "nodeType": "Core::Logic::greater"
                 },
                 {
+                    "nodeName": "prep_inf",
+                    "nodeType": "Simulation::NeDO::Internal::nedo_prepare_influence_sources"
+                },
+                {
                     "nodeName": "eval_sources",
                     "nodeType": "eval_influences_on_sources"
                 },
@@ -627,6 +584,22 @@
                 },
                 {
                     "source": ".sources",
+                    "target": "prep_inf.sources"
+                },
+                {
+                    "source": ".influences",
+                    "target": "prep_inf.influences"
+                },
+                {
+                    "source": "time_node.frame",
+                    "target": "prep_inf.frame"
+                },
+                {
+                    "source": ".settings",
+                    "target": "prep_inf.settings"
+                },
+                {
+                    "source": "prep_inf.out_sources",
                     "target": "eval_sources.source"
                 },
                 {
@@ -636,6 +609,14 @@
                 {
                     "source": "time_node.seconds",
                     "target": "eval_sources.time"
+                },
+                {
+                    "source": "time_node.frame_length",
+                    "target": "eval_sources.dt"
+                },
+                {
+                    "source": "inv_frame_len.power",
+                    "target": "eval_sources.fps"
                 },
                 {
                     "source": ".settings",
@@ -676,6 +657,10 @@
                 {
                     "source": "nedo_step.tet_mesh",
                     "target": ".tet_mesh"
+                },
+                {
+                    "source": "nedo_step.strand_geo",
+                    "target": ".strand_geo"
                 },
                 {
                     "source": ".settings",

@@ -23,7 +23,7 @@ from nedo.solver.solver import Solver, _INIT_MODES
 from nedo.state import Control, State
 from nedo.warp_utils import from_torch, warp_stream
 
-from .constraints import BreakableStitchEnergy
+from .constraints import BreakableStitchEnergy, ExtendedConstraintEnergy
 
 
 @wp.kernel(enable_backward=False)
@@ -60,7 +60,37 @@ class BifrostIterationGraph(IterationGraph):
 
     def _init_state(self, solver, state, control):
         super()._init_state(solver, state, control)
-        if isinstance(solver.energy, BreakableStitchEnergy):
+        if isinstance(solver.energy, ExtendedConstraintEnergy):
+            base_ext = solver.energy
+            targets = control.attachment_targets
+            if targets is None:
+                targets = base_ext.targets
+            prev_t = getattr(control, "prev_attachment_targets", None)
+            if prev_t is None:
+                prev_t = targets
+            self.energy = ExtendedConstraintEnergy(
+                base_ext.base,
+                base_ext.indices,
+                base_ext.ratios,
+                base_ext.stiffness,
+                base_ext.attachment_ids,
+                base_ext.attachment_stiffness,
+                break_distances=base_ext.break_distances,
+                active_weights=base_ext.active_weights,
+                attachment_weights=base_ext.attachment_weights,
+                attachment_damping=base_ext.attachment_damping,
+                vertex_mass=base_ext.vertex_mass,
+                dt=base_ext.dt,
+                dist_pairs=base_ext.dist_pairs,
+                dist_rest_lengths=base_ext.dist_rest_lengths,
+                dist_stiffness=base_ext.dist_stiffness,
+                dist_break_distances=base_ext.dist_break_distances,
+                dist_weights=base_ext.dist_weights,
+                pressure_entries=base_ext.pressure_entries,
+            )
+            self.energy.targets = None if targets is None else targets.clone()
+            self.energy.prev_targets = None if prev_t is None else prev_t.clone()
+        elif isinstance(solver.energy, BreakableStitchEnergy):
             base_stitch = solver.energy
             targets = control.attachment_targets
             if targets is None:

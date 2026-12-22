@@ -23,12 +23,16 @@ NODES = [
     ("nedo_solver_settings", "BifrostGraph,Simulation::NeDO,nedo_solver_settings"),
     ("make_nedo_cloth", "BifrostGraph,Simulation::NeDO,make_nedo_cloth"),
     ("make_nedo_tet", "BifrostGraph,Simulation::NeDO,make_nedo_tet"),
+    ("make_nedo_strand", "BifrostGraph,Simulation::NeDO,make_nedo_strand"),
     ("make_nedo_collider", "BifrostGraph,Simulation::NeDO,make_nedo_collider"),
     ("tetrahedralize_mesh", "BifrostGraph,Simulation::NeDO,tetrahedralize_mesh"),
     ("nedo_pin_constraint", "BifrostGraph,Simulation::NeDO,nedo_pin_constraint"),
     ("nedo_attach_constraint", "BifrostGraph,Simulation::NeDO,nedo_attach_constraint"),
     ("nedo_stitch_constraint", "BifrostGraph,Simulation::NeDO,nedo_stitch_constraint"),
     ("nedo_glue_constraint", "BifrostGraph,Simulation::NeDO,nedo_glue_constraint"),
+    ("nedo_pressure_constraint", "BifrostGraph,Simulation::NeDO,nedo_pressure_constraint"),
+    ("nedo_distance_constraint", "BifrostGraph,Simulation::NeDO,nedo_distance_constraint"),
+    ("nedo_struts_constraint", "BifrostGraph,Simulation::NeDO,nedo_struts_constraint"),
 ]
 
 
@@ -190,21 +194,26 @@ def _run_capture_impl() -> None:
             pass
     _pump(200)
 
-    # Wired 16:9 workflow overview: all 10 nodes connected cleanly into simulate_nedo
+    # Wired 16:9 workflow overview: all 14 nodes connected cleanly into simulate_nedo
     layout = [
-        # Top row: Volumetric + Cloth Sources + Collider
-        ("tetrahedralize_mesh",    "BifrostGraph,Simulation::NeDO,tetrahedralize_mesh",    0,    0),
-        ("make_nedo_tet",          "BifrostGraph,Simulation::NeDO,make_nedo_tet",          310,  0),
-        ("make_nedo_cloth",        "BifrostGraph,Simulation::NeDO,make_nedo_cloth",        640,  0),
-        ("make_nedo_collider",     "BifrostGraph,Simulation::NeDO,make_nedo_collider",     980,  40),
-        # Bottom row: All 4 Constraints (staggered slightly so wires never overlap)
-        ("nedo_stitch_constraint", "BifrostGraph,Simulation::NeDO,nedo_stitch_constraint", 0,    560),
-        ("nedo_pin_constraint",    "BifrostGraph,Simulation::NeDO,nedo_pin_constraint",    310,  610),
-        ("nedo_glue_constraint",   "BifrostGraph,Simulation::NeDO,nedo_glue_constraint",   640,  560),
-        ("nedo_attach_constraint", "BifrostGraph,Simulation::NeDO,nedo_attach_constraint", 980,  610),
+        # Top row: Sources & Collider
+        ("tetrahedralize_mesh",      "BifrostGraph,Simulation::NeDO,tetrahedralize_mesh",      0,    0),
+        ("make_nedo_tet",            "BifrostGraph,Simulation::NeDO,make_nedo_tet",            320,  0),
+        ("make_nedo_cloth",          "BifrostGraph,Simulation::NeDO,make_nedo_cloth",          650,  0),
+        ("make_nedo_strand",         "BifrostGraph,Simulation::NeDO,make_nedo_strand",         980,  0),
+        ("make_nedo_collider",       "BifrostGraph,Simulation::NeDO,make_nedo_collider",       1310, 40),
+        # Middle row: Volume & Spring Constraints
+        ("nedo_pressure_constraint", "BifrostGraph,Simulation::NeDO,nedo_pressure_constraint", 320,  520),
+        ("nedo_distance_constraint", "BifrostGraph,Simulation::NeDO,nedo_distance_constraint", 650,  520),
+        ("nedo_struts_constraint",   "BifrostGraph,Simulation::NeDO,nedo_struts_constraint",   980,  520),
+        # Bottom row: Core Constraints
+        ("nedo_stitch_constraint",   "BifrostGraph,Simulation::NeDO,nedo_stitch_constraint",   0,    900),
+        ("nedo_pin_constraint",      "BifrostGraph,Simulation::NeDO,nedo_pin_constraint",      320,  940),
+        ("nedo_glue_constraint",     "BifrostGraph,Simulation::NeDO,nedo_glue_constraint",     650,  900),
+        ("nedo_attach_constraint",   "BifrostGraph,Simulation::NeDO,nedo_attach_constraint",   980,  940),
         # Right: Solver Settings & Core Solver
-        ("nedo_solver_settings",   "BifrostGraph,Simulation::NeDO,nedo_solver_settings",   1320, 440),
-        ("simulate_nedo",          "BifrostGraph,Simulation::NeDO,simulate_nedo",          1660, 220),
+        ("nedo_solver_settings",     "BifrostGraph,Simulation::NeDO,nedo_solver_settings",     1310, 620),
+        ("simulate_nedo",            "BifrostGraph,Simulation::NeDO,simulate_nedo",            1700, 360),
     ]
     created_nodes = {}
     for name, vnn_type, x, y in layout:
@@ -213,20 +222,24 @@ def _run_capture_impl() -> None:
         created_nodes[name] = node
 
     # Connect all nodes to show the complete NeDO simulation workflow
-    def _fanin(src_n: str, src_p: str, dst_n: str, grp: str, sub: str) -> None:
+    def _fanin(src_n: str, src_p: str, dst_n: str, grp: str, sub: str, ptype: str = "Object") -> None:
         dn = created_nodes[dst_n]
-        cmds.vnnNode(bg_shape, f"/{dn}", createInputPort=(f"{grp}.{sub}", "Object"))
+        cmds.vnnNode(bg_shape, f"/{dn}", createInputPort=(f"{grp}.{sub}", ptype))
         cmds.vnnConnect(bg_shape, f"/{created_nodes[src_n]}.{src_p}", f"/{dn}.{grp}.{sub}")
 
     _fanin("tetrahedralize_mesh", "out_mesh", "make_nedo_tet", "geometry", "mesh")
     cmds.vnnConnect(bg_shape, f"/{created_nodes['tetrahedralize_mesh']}.tet_indices", f"/{created_nodes['make_nedo_tet']}.tet_indices")
-    _fanin("make_nedo_tet", "tet_source", "simulate_nedo", "sources", "tet")
-    _fanin("make_nedo_cloth", "cloth_source", "simulate_nedo", "sources", "cloth")
-    _fanin("make_nedo_collider", "collider", "simulate_nedo", "colliders", "col")
-    _fanin("nedo_stitch_constraint", "constraint", "simulate_nedo", "constraints", "stitch")
-    _fanin("nedo_pin_constraint", "constraint", "simulate_nedo", "constraints", "pin")
-    _fanin("nedo_glue_constraint", "constraint", "simulate_nedo", "constraints", "glue")
-    _fanin("nedo_attach_constraint", "constraint", "simulate_nedo", "constraints", "attach")
+    _fanin("make_nedo_tet", "tet_source", "simulate_nedo", "sources", "tet", "array<Object>")
+    _fanin("make_nedo_cloth", "cloth_source", "simulate_nedo", "sources", "cloth", "array<Object>")
+    _fanin("make_nedo_strand", "strand_source", "simulate_nedo", "sources", "strand", "array<Object>")
+    _fanin("make_nedo_collider", "collider", "simulate_nedo", "colliders", "col", "Object")
+    _fanin("nedo_pressure_constraint", "constraint", "simulate_nedo", "constraints", "pressure", "array<Object>")
+    _fanin("nedo_distance_constraint", "constraint", "simulate_nedo", "constraints", "distance", "array<Object>")
+    _fanin("nedo_struts_constraint", "constraint", "simulate_nedo", "constraints", "struts", "array<Object>")
+    _fanin("nedo_stitch_constraint", "constraint", "simulate_nedo", "constraints", "stitch", "array<Object>")
+    _fanin("nedo_pin_constraint", "constraint", "simulate_nedo", "constraints", "pin", "array<Object>")
+    _fanin("nedo_glue_constraint", "constraint", "simulate_nedo", "constraints", "glue", "array<Object>")
+    _fanin("nedo_attach_constraint", "constraint", "simulate_nedo", "constraints", "attach", "array<Object>")
     cmds.vnnConnect(bg_shape, f"/{created_nodes['nedo_solver_settings']}.solver_settings", f"/{created_nodes['simulate_nedo']}.settings")
 
     # Deselect all nodes and hide the Parameters/Info dock so the graph canvas fills 100% of the window

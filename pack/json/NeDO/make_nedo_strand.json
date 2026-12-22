@@ -1,0 +1,475 @@
+{
+    "header": {
+        "metadata": [
+            {
+                "metaName": "adskFileFormatVersion",
+                "metaValue": "100L"
+            }
+        ]
+    },
+    "namespaces": [],
+    "types": [],
+    "compounds": [
+        {
+            "name": "Simulation::NeDO::make_nedo_strand",
+            "metadata": [
+                {
+                    "metaName": "type",
+                    "metaType": "string",
+                    "metaValue": "BifrostGraph,Simulation::NeDO,make_nedo_strand"
+                },
+                {
+                    "metaName": "documentation",
+                    "metaType": "string",
+                    "metaValue": "../../docs/Simulation_NeDO_make_nedo_strand.md"
+                },
+                {
+                    "metaName": "UILayout",
+                    "metaType": "string",
+                    "metaValue": "{\n    \"NodeLayout\": {\n        \"hideUndeclaredPorts\": false,\n        \"items\": [\n            {\n                \"port\": \"strands\"\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"General\",\n                \"items\": [\n                    {\n                        \"port\": \"enable\"\n                    },\n                    {\n                        \"port\": \"start_frame\"\n                    },\n                    {\n                        \"port\": \"initial_velocity\"\n                    }\n                ],\n                \"unique_id\": 1\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Strand Shape\",\n                \"items\": [\n                    {\n                        \"port\": \"ribbon_width\"\n                    },\n                    {\n                        \"port\": \"profile\"\n                    },\n                    {\n                        \"port\": \"pin_roots\"\n                    }\n                ],\n                \"unique_id\": 2\n            },\n            {\n                \"expanded\": true,\n                \"group\": \"Material\",\n                \"items\": [\n                    {\n                        \"port\": \"mass_density\"\n                    },\n                    {\n                        \"port\": \"stretch_stiffness\"\n                    },\n                    {\n                        \"port\": \"area_stiffness\"\n                    },\n                    {\n                        \"port\": \"bend_stiffness\"\n                    },\n                    {\n                        \"port\": \"friction\"\n                    },\n                    {\n                        \"port\": \"damping\"\n                    }\n                ],\n                \"unique_id\": 3\n            }\n        ]\n    }\n}\n"
+                }
+            ],
+            "ports": [
+                {
+                    "portName": "strands",
+                    "portDirection": "input",
+                    "portType": "array<Object>",
+                    "isDefaultFanIn": "true"
+                },
+                {
+                    "portName": "enable",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "start_frame",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1f"
+                },
+                {
+                    "portName": "initial_velocity",
+                    "portDirection": "input",
+                    "portType": "Math::float3",
+                    "portDefault": {
+                        "x": "0f",
+                        "y": "0f",
+                        "z": "0f"
+                    }
+                },
+                {
+                    "portName": "ribbon_width",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.5f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.05"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "5.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "profile",
+                    "portDirection": "input",
+                    "portType": "string",
+                    "portDefault": "Ribbon Strip",
+                    "metadata": [
+                        {
+                            "metaName": "UIWidget",
+                            "metaType": "string",
+                            "metaValue": "ComboBox"
+                        },
+                        {
+                            "metaName": "UIWidgetProp",
+                            "metaType": "string",
+                            "metaValue": "items={Ribbon Strip;Cable Tube}"
+                        }
+                    ]
+                },
+                {
+                    "portName": "pin_roots",
+                    "portDirection": "input",
+                    "portType": "bool",
+                    "portDefault": "true"
+                },
+                {
+                    "portName": "mass_density",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "2.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "stretch_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "25.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "200.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "area_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "25.0f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.1"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "200.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "bend_stiffness",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.005f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "0.2"
+                        }
+                    ]
+                },
+                {
+                    "portName": "friction",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "0.4f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "1.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "damping",
+                    "portDirection": "input",
+                    "portType": "float",
+                    "portDefault": "1.5f",
+                    "metadata": [
+                        {
+                            "metaName": "UiSoftMin",
+                            "metaType": "string",
+                            "metaValue": "0.0"
+                        },
+                        {
+                            "metaName": "UiSoftMax",
+                            "metaType": "string",
+                            "metaValue": "10.0"
+                        }
+                    ]
+                },
+                {
+                    "portName": "strand_source",
+                    "portDirection": "output",
+                    "portType": "array<Object>"
+                }
+            ],
+            "compoundNodes": [
+                {
+                    "nodeName": "sp_0",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_1",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_2",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_3",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_4",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_5",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_6",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_7",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_8",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_9",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_10",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_11",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_12",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "sp_13",
+                    "nodeType": "Core::Object::set_property"
+                },
+                {
+                    "nodeName": "pack_arr",
+                    "nodeType": "Core::Array::build_array",
+                    "multiInPortNames": [
+                        "val0"
+                    ]
+                }
+            ],
+            "connections": [
+                {
+                    "source": "sp_0.out_object",
+                    "target": "sp_1.object"
+                },
+                {
+                    "source": ".strands",
+                    "target": "sp_1.value"
+                },
+                {
+                    "source": "sp_1.out_object",
+                    "target": "sp_2.object"
+                },
+                {
+                    "source": ".enable",
+                    "target": "sp_2.value"
+                },
+                {
+                    "source": "sp_2.out_object",
+                    "target": "sp_3.object"
+                },
+                {
+                    "source": ".start_frame",
+                    "target": "sp_3.value"
+                },
+                {
+                    "source": "sp_3.out_object",
+                    "target": "sp_4.object"
+                },
+                {
+                    "source": ".initial_velocity",
+                    "target": "sp_4.value"
+                },
+                {
+                    "source": "sp_4.out_object",
+                    "target": "sp_5.object"
+                },
+                {
+                    "source": ".ribbon_width",
+                    "target": "sp_5.value"
+                },
+                {
+                    "source": "sp_5.out_object",
+                    "target": "sp_6.object"
+                },
+                {
+                    "source": ".profile",
+                    "target": "sp_6.value"
+                },
+                {
+                    "source": "sp_6.out_object",
+                    "target": "sp_7.object"
+                },
+                {
+                    "source": ".pin_roots",
+                    "target": "sp_7.value"
+                },
+                {
+                    "source": "sp_7.out_object",
+                    "target": "sp_8.object"
+                },
+                {
+                    "source": ".mass_density",
+                    "target": "sp_8.value"
+                },
+                {
+                    "source": "sp_8.out_object",
+                    "target": "sp_9.object"
+                },
+                {
+                    "source": ".stretch_stiffness",
+                    "target": "sp_9.value"
+                },
+                {
+                    "source": "sp_9.out_object",
+                    "target": "sp_10.object"
+                },
+                {
+                    "source": ".area_stiffness",
+                    "target": "sp_10.value"
+                },
+                {
+                    "source": "sp_10.out_object",
+                    "target": "sp_11.object"
+                },
+                {
+                    "source": ".bend_stiffness",
+                    "target": "sp_11.value"
+                },
+                {
+                    "source": "sp_11.out_object",
+                    "target": "sp_12.object"
+                },
+                {
+                    "source": ".friction",
+                    "target": "sp_12.value"
+                },
+                {
+                    "source": "sp_12.out_object",
+                    "target": "sp_13.object"
+                },
+                {
+                    "source": ".damping",
+                    "target": "sp_13.value"
+                },
+                {
+                    "source": "sp_13.out_object",
+                    "target": "pack_arr.first.val0"
+                },
+                {
+                    "source": "pack_arr.array",
+                    "target": ".strand_source"
+                }
+            ],
+            "values": [
+                {
+                    "valueName": "sp_0.key",
+                    "valueType": "string",
+                    "value": "nedo_source_type"
+                },
+                {
+                    "valueName": "sp_0.value",
+                    "valueType": "string",
+                    "value": "strand"
+                },
+                {
+                    "valueName": "sp_1.key",
+                    "valueType": "string",
+                    "value": "geometry"
+                },
+                {
+                    "valueName": "sp_2.key",
+                    "valueType": "string",
+                    "value": "enable"
+                },
+                {
+                    "valueName": "sp_3.key",
+                    "valueType": "string",
+                    "value": "start_frame"
+                },
+                {
+                    "valueName": "sp_4.key",
+                    "valueType": "string",
+                    "value": "initial_velocity"
+                },
+                {
+                    "valueName": "sp_5.key",
+                    "valueType": "string",
+                    "value": "ribbon_width"
+                },
+                {
+                    "valueName": "sp_6.key",
+                    "valueType": "string",
+                    "value": "profile"
+                },
+                {
+                    "valueName": "sp_7.key",
+                    "valueType": "string",
+                    "value": "pin_roots"
+                },
+                {
+                    "valueName": "sp_8.key",
+                    "valueType": "string",
+                    "value": "mass_density"
+                },
+                {
+                    "valueName": "sp_9.key",
+                    "valueType": "string",
+                    "value": "stretch_stiffness"
+                },
+                {
+                    "valueName": "sp_10.key",
+                    "valueType": "string",
+                    "value": "area_stiffness"
+                },
+                {
+                    "valueName": "sp_11.key",
+                    "valueType": "string",
+                    "value": "bend_stiffness"
+                },
+                {
+                    "valueName": "sp_12.key",
+                    "valueType": "string",
+                    "value": "friction"
+                },
+                {
+                    "valueName": "sp_13.key",
+                    "valueType": "string",
+                    "value": "damping"
+                }
+            ]
+        }
+    ]
+}

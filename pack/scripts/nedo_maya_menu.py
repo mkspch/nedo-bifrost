@@ -131,7 +131,7 @@ def show_about(*_args) -> None:
     import maya.cmds as cmds
 
     pack_root = _get_pack_root()
-    version = "1.2.0"
+    version = "1.3.0"
     cfg_path = pack_root / "nedo_pack_config.json"
     if cfg_path.exists():
         try:
@@ -166,6 +166,12 @@ def _open_demo_scene(scene_path: Path) -> None:
     cmds.file(str(scene_path), open=True, force=True)
 
 
+def open_interactive_brush(*_args) -> None:
+    import nedo_interactive_brush
+
+    nedo_interactive_brush.show_brush_window()
+
+
 def create_menu() -> None:
     """Create the top-level 'NeDO' menu in Maya's main window (GUI mode only)."""
     import maya.cmds as cmds
@@ -177,6 +183,8 @@ def create_menu() -> None:
         cmds.deleteUI(MENU_NAME)
     main_window = mel.eval("$tmpVar = $gMainWindow")
     cmds.menu(MENU_NAME, label="NeDO", parent=main_window, tearOff=True)
+    cmds.menuItem(label="Interactive Grab Brush...", command=open_interactive_brush, parent=MENU_NAME)
+    cmds.menuItem(divider=True, parent=MENU_NAME)
     cmds.menuItem(label="GPU Worker Status...", command=lambda *_: worker_status(True), parent=MENU_NAME)
     cmds.menuItem(label="Restart GPU Worker (Reload & Clear VRAM)", command=lambda *_: restart_worker(True), parent=MENU_NAME)
     cmds.menuItem(divider=True, parent=MENU_NAME)
